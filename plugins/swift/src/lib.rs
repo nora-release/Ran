@@ -1,11 +1,16 @@
-use crate::options::{opt_str, opt_string_list, resolve_env_map};
 use async_trait::async_trait;
+use ran_core::options::{opt_str, opt_string_list, resolve_env_map};
 use ran_core::{
     BuildOutcome, ChangeHint, DevPlugin, HookContext, RanError, ResolvedTargetContribution, Result,
     TargetConfig, interpolate, run_command_for_target, run_shell_for_target,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// Convenience constructor for `ran_dev::App::new().plugin(ran_plugin_swift::swift_cli())`.
+pub fn swift_cli() -> SwiftCliPlugin {
+    SwiftCliPlugin
+}
 
 /// Fast incremental SwiftPM CLI plugin (`uses = "swift-cli"`).
 /// Handles inode-safe binary replacement (avoiding macOS codesign cache SIGKILLs),

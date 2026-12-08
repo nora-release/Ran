@@ -1,13 +1,15 @@
+use crate::config::{ReloadStrategy, interpolate};
+use crate::error::{RanError, Result};
 use crate::options::{opt_str, resolve_cwd, resolve_env_map};
-use async_trait::async_trait;
-use ran_core::{
-    BuildOutcome, DevPlugin, HookContext, LaunchSpec, RanError, ReloadOutcome, ReloadStrategy,
-    ResolvedTargetContribution, Result, interpolate, run_shell_for_target,
+use crate::plugin::{
+    BuildOutcome, DevPlugin, HookContext, ReloadOutcome, ResolvedTargetContribution,
 };
+use crate::process::{LaunchSpec, run_shell_for_target};
+use async_trait::async_trait;
 
-/// Generic shell-command plugin (`uses = "command"`).
-/// Supports one-shot build steps (`reload = "none"`) and supervised daemon processes
-/// (`run = "..."` with `reload = "restart"`).
+/// Minimal universal shell-command plugin (`uses = "command"`).
+/// Built into `ran-core` as the generic escape hatch; ecosystem-specific toolchains
+/// live in dedicated plugin crates (`ran-plugin-rust`, `ran-plugin-xcode`, `ran-plugin-swift`, etc.).
 pub struct CommandPlugin;
 
 #[async_trait]

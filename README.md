@@ -2,23 +2,24 @@
 
 > Save, and it already **ran**.
 
-**ran** is a fast, plugin-driven live dev orchestrator for native polyglot apps (macOS Swift/Xcode + Rust + SwiftPM CLI + custom daemons), inspired by Vite's plugin architecture.
+**ran** is a fast, Vite-inspired live dev orchestrator for native polyglot apps.
 
-## Why ran?
+Like Vite, **`ran` core stays language-agnostic** — it ships only the DAG scheduler, FSEvents watcher, debounced rebuild queue, process supervisor, Vite-style console UI, plugin contract (`DevPlugin` + stdio JSON-RPC), and the minimal `command` plugin. Ecosystem toolchains are **opt-in plugin crates** composed right in your project's dev entrypoint.
 
-Native multi-language desktop repos don't have a `pnpm dev` equivalent. Every save tends to trigger a slow full rebuild, clobber `.app` code signatures (resetting macOS TCC permissions like Screen Recording and Accessibility), or hit Apple Silicon's inode code-signature cache (`SIGKILL`).
+## Architecture
 
-`ran` solves this with:
-
-- **DAG-based parallel build waves & path routing** — only rebuild what actually changed.
-- **Zero-restart Rust runtime hot-swap (`rust-hotswap`)** — builds `dylib` + thin launcher outside `.app` into atomic `gen-<id>/` directories (`ln -s` + `mv -hf`), signs fresh inodes, and cycles only the helper subprocess while your macOS app stays open.
-- **TCC-safe incremental Xcode reloads (`xcode-macos`)** — caches your Apple Development signing identity once per session, stops the running app before mutating its bundle, and injects artifact env vars (like `NORA_DEV_RUNTIME_HOST`) on launch.
-- **Fast incremental SwiftPM CLI builds (`swift-cli`)** — debug builds with inode-safe staging and shared runtime host symlinking (zero duplicate Cargo builds).
-- **Vite-style plugin system** — built-in Rust plugins (`command`, `rust-hotswap`, `xcode-macos`, `swift-cli`) plus language-agnostic **external plugins over stdio JSON-RPC** (`ran-plugin-sdk`, or write a plugin in Swift, TypeScript, Python, or Shell).
+- **Core crates**
+  - `ran-core` — config (`ran.toml`), DAG parallel waves, watcher, process supervisor, `DevPlugin` trait, external JSON-RPC plugin host, and `CommandPlugin`
+  - `ran-dev` — embeddable `App` builder + CLI (zero ecosystem plugins bundled)
+  - `ran-plugin-sdk` — lightweight stdio JSON-RPC SDK for external plugins in any language
+- **Official plugin crates** (opt-in, zero forced dependencies)
+  - `ran-plugin-rust` (`plugins/rust`) — Cargo dylib + launcher atomic `gen-<id>/` hot-swap without restarting the host app
+  - `ran-plugin-xcode` (`plugins/xcode`) — incremental macOS `xcodebuild`, cached Apple Development signing, TCC-safe app restart, env injection
+  - `ran-plugin-swift` (`plugins/swift`) — incremental SwiftPM CLI builds with inode-safe staging and shared runtime symlink
 
 ## Quick Start (Project-Local Dependency — Recommended)
 
-Like Vite in `devDependencies`, `ran` is designed to be installed **with your project** rather than globally on every developer's machine. Add a small dev crate (e.g. `tools/dev` or `xtask`) in your Cargo workspace:
+Add `ran-dev` and only the plugins your project uses to a small dev crate (e.g. `tools/dev` or `xtask`) in your Cargo workspace:
 
 ```toml
 # tools/dev/Cargo.toml
@@ -28,19 +29,26 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ran-dev = "0.1" # or git / path dependency
+ran-dev = { git = "https://github.com/nora-release/ran.git" }
+ran-plugin-rust = { git = "https://github.com/nora-release/ran.git" }
+ran-plugin-xcode = { git = "https://github.com/nora-release/ran.git" }
+ran-plugin-swift = { git = "https://github.com/nora-release/ran.git" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
+Compose plugins in `tools/dev/src/main.rs` just like `vite.config.ts`:
+
 ```rust
-// tools/dev/src/main.rs
 use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     ran_dev::App::new()
-        // Optionally register project-local Rust plugins just like vite.config.ts:
-        // .plugin(MyCustomPlugin)
+        .plugin(ran_plugin_rust::rust_hotswap())
+        .plugin(ran_plugin_xcode::xcode_macos())
+        .plugin(ran_plugin_swift::swift_cli())
+        // Add project-private plugins directly in Rust:
+        // .plugin(MyProjectPlugin)
         .run_cli()
         .await
 }
@@ -49,27 +57,19 @@ async fn main() -> ExitCode {
 Then run via `cargo run -p my-dev` (or wire `make dev` to it):
 
 ```bash
-# Inspect resolved build waves
-cargo run -p my-dev -- graph
-
-# List registered and external plugins
 cargo run -p my-dev -- plugins
-
-# Start live dev mode
+cargo run -p my-dev -- graph
 cargo run -p my-dev
-
-# Run only a subset of targets (transitive dependencies included)
 cargo run -p my-dev -- --only cli
-
-# Run initial build once without watching
 cargo run -p my-dev -- --once --no-launch
+cargo run -p my-dev -- -v
 ```
 
 ## Example `ran.toml`
 
 See [examples/nora/ran.toml](examples/nora/ran.toml) for a complete macOS App + Rust Runtime + Swift CLI configuration.
 
-## Writing an External Plugin
+## Writing an External Plugin (Any Language)
 
 Declare any executable under `[plugins.<name>]` in `ran.toml`:
 
@@ -83,7 +83,7 @@ uses = "swift-injection"
 watch = ["macos/App/**"]
 ```
 
-`ran` invokes your plugin with one JSON request line (`hook`: `resolve_config`, `before_build`, `build`, `reload`, `teardown`) on `stdin` and reads one JSON response line (`{ "ok": true, "payload": ... }`) from `stdout`. Rust authors can use the [`ran-plugin-sdk`](crates/ran-plugin-sdk) crate.
+`ran` invokes your plugin with one JSON request line (`hook`: `resolve_config`, `before_build`, `build`, `reload`, `teardown`) on `stdin` and reads one JSON response line (`{ "ok": true, "payload": ... }`) from `stdout`.
 
 ## License
 

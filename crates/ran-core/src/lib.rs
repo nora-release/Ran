@@ -1,14 +1,17 @@
+pub mod command_plugin;
 pub mod config;
 pub mod error;
 pub mod external_plugin;
 pub mod graph;
 pub mod log;
+pub mod options;
 pub mod plugin;
 pub mod process;
 pub mod runner;
 pub mod signing;
 pub mod watcher;
 
+pub use command_plugin::CommandPlugin;
 pub use config::{
     DEFAULT_CONFIG_NAME, DevSettings, ExternalPluginSpec, RanConfig, ReloadStrategy, TargetConfig,
     interpolate,

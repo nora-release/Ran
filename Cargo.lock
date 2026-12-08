@@ -617,9 +617,17 @@ dependencies = [
  "clap",
  "crossterm",
  "ran-core",
- "ran-plugins",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "ran-plugin-rust"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "ran-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -631,14 +639,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "ran-plugins"
+name = "ran-plugin-swift"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "ran-core",
- "serde_json",
- "tokio",
- "toml",
+]
+
+[[package]]
+name = "ran-plugin-xcode"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "ran-core",
 ]
 
 [[package]]

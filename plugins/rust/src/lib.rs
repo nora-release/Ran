@@ -1,5 +1,5 @@
-use crate::options::{opt_str, opt_usize, resolve_env_map};
 use async_trait::async_trait;
+use ran_core::options::{opt_str, opt_usize, resolve_env_map};
 use ran_core::{
     BuildOutcome, DevPlugin, HookContext, RanError, ReloadOutcome, ResolvedTargetContribution,
     Result, interpolate, run_command_for_target, run_shell_for_target, stop_matching_processes,
@@ -7,6 +7,11 @@ use ran_core::{
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Convenience constructor for `ran_dev::App::new().plugin(ran_plugin_rust::rust_hotswap())`.
+pub fn rust_hotswap() -> RustHotswapPlugin {
+    RustHotswapPlugin
+}
 
 /// Builds a standalone Rust `dylib` + thin launcher outside `.app` bundles into atomic
 /// generation directories (`gen-<ts>-<pid>/` + `current` symlink) and hot-swaps running

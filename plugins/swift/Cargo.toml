@@ -1,0 +1,15 @@
+[package]
+name = "ran-plugin-swift"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Incremental SwiftPM CLI builder plugin with inode-safe staging for ran"
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+ran-core.workspace = true

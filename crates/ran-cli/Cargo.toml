@@ -18,7 +18,6 @@ workspace = true
 clap.workspace = true
 crossterm.workspace = true
 ran-core.workspace = true
-ran-plugins.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

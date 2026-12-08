@@ -1,5 +1,5 @@
-use crate::options::{opt_bool, opt_str, resolve_cwd, resolve_env_map};
 use async_trait::async_trait;
+use ran_core::options::{opt_bool, opt_str, resolve_cwd, resolve_env_map};
 use ran_core::{
     BuildOutcome, DevPlugin, HookContext, LaunchSpec, RanError, ReloadOutcome,
     ResolvedTargetContribution, Result, interpolate, run_command_for_target, run_shell_for_target,
@@ -7,6 +7,11 @@ use ran_core::{
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+/// Convenience constructor for `ran_dev::App::new().plugin(ran_plugin_xcode::xcode_macos())`.
+pub fn xcode_macos() -> XcodeMacosPlugin {
+    XcodeMacosPlugin
+}
 
 /// Builds and supervises a native macOS `.app` via incremental `xcodebuild` (or a custom
 /// build script), stopping the app before bundle mutation to preserve macOS TCC grants

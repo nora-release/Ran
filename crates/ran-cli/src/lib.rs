@@ -2,10 +2,9 @@ use clap::{Parser, Subcommand};
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use ran_core::{
-    ControlCommand, DEFAULT_CONFIG_NAME, PluginRegistry, RanConfig, RanSession, SessionOptions,
-    TargetGraph, Tone, log_line, set_raw_mode,
+    CommandPlugin, ControlCommand, DEFAULT_CONFIG_NAME, PluginRegistry, RanConfig, RanSession,
+    SessionOptions, TargetGraph, Tone, log_line, set_raw_mode,
 };
-use ran_plugins::register_builtin_plugins;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -17,7 +16,6 @@ pub use ran_core::{
     BuildOutcome, ChangeHint, DevPlugin, HookContext, RanError, ReloadOutcome,
     ResolvedTargetContribution, Result, TargetConfig,
 };
-pub use ran_plugins;
 
 /// Entry point builder for embedding `ran` as a project-local Rust dev dependency
 /// (the Rust equivalent of `vite` in `devDependencies`).
@@ -42,11 +40,12 @@ impl Default for App {
 }
 
 impl App {
-    /// Creates a new `ran` app pre-loaded with all built-in plugins
-    /// (`command`, `rust-hotswap`, `xcode-macos`, `swift-cli`).
+    /// Creates a new `ran` app with only the minimal universal `command` plugin registered.
+    /// Ecosystem plugins (`ran-plugin-rust`, `ran-plugin-xcode`, `ran-plugin-swift`, or your
+    /// own custom `DevPlugin` implementations) are opt-in via `.plugin(...)`.
     pub fn new() -> Self {
         let mut registry = PluginRegistry::new();
-        register_builtin_plugins(&mut registry);
+        registry.register(CommandPlugin);
         Self { registry }
     }
 

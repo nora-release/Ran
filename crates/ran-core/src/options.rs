@@ -1,4 +1,5 @@
-use ran_core::{HookContext, interpolate};
+use crate::config::interpolate;
+use crate::plugin::HookContext;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

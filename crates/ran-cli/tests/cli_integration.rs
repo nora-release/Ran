@@ -17,7 +17,7 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
-fn plugins_subcommand_lists_builtin_plugins() {
+fn plugins_subcommand_lists_core_command_plugin() {
     let output = Command::new(ran_bin())
         .arg("plugins")
         .output()
@@ -25,9 +25,10 @@ fn plugins_subcommand_lists_builtin_plugins() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("command"));
-    assert!(stdout.contains("rust-hotswap"));
-    assert!(stdout.contains("xcode-macos"));
-    assert!(stdout.contains("swift-cli"));
+    // Core ran-dev stays language-agnostic; ecosystem plugins are opt-in crates.
+    assert!(!stdout.contains("xcode-macos"));
+    assert!(!stdout.contains("rust-hotswap"));
+    assert!(!stdout.contains("swift-cli"));
 }
 
 #[test]

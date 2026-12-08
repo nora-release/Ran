@@ -2,8 +2,10 @@
 members = [
     "crates/ran-core",
     "crates/ran-plugin-sdk",
-    "crates/ran-plugins",
     "crates/ran-cli",
+    "plugins/rust",
+    "plugins/xcode",
+    "plugins/swift",
 ]
 resolver = "2"
 
@@ -34,4 +36,3 @@ tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "process", 
 toml = "0.8"
 
 ran-core = { path = "crates/ran-core" }
-ran-plugins = { path = "crates/ran-plugins" }
