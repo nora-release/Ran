@@ -2,7 +2,7 @@ use crate::options::{opt_str, resolve_cwd, resolve_env_map};
 use async_trait::async_trait;
 use ran_core::{
     BuildOutcome, DevPlugin, HookContext, LaunchSpec, RanError, ReloadOutcome, ReloadStrategy,
-    ResolvedTargetContribution, Result, Tone, interpolate, log_line, run_shell_inherited,
+    ResolvedTargetContribution, Result, interpolate, run_shell_for_target,
 };
 
 /// Generic shell-command plugin (`uses = "command"`).
@@ -42,9 +42,8 @@ impl DevPlugin for CommandPlugin {
         let cwd = resolve_cwd(ctx);
         let env = resolve_env_map(ctx, &ctx.target.build_env);
         let script = interpolate(script, &ctx.workspace_root, &ctx.artifacts);
-        log_line(&ctx.target_id, Tone::Cyan, format!("Running: {script}"));
 
-        let code = run_shell_inherited(&script, &cwd, &env).await?;
+        let code = run_shell_for_target(&ctx.target_id, &script, &cwd, &env, ctx.verbose).await?;
         if code != 0 {
             return Err(RanError::Plugin {
                 plugin: self.name().to_string(),
@@ -84,11 +83,8 @@ impl DevPlugin for CommandPlugin {
                 },
             )
             .await?;
-        log_line(
-            &ctx.target_id,
-            Tone::Green,
-            format!("Started daemon (pid {pid})"),
-        );
-        Ok(ReloadOutcome::default())
+        Ok(ReloadOutcome {
+            summary: Some(format!("running · pid {pid}")),
+        })
     }
 }

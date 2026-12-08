@@ -3,7 +3,7 @@ use crossterm::event::{self, Event, KeyCode, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use ran_core::{
     ControlCommand, DEFAULT_CONFIG_NAME, PluginRegistry, RanConfig, RanSession, SessionOptions,
-    TargetGraph, Tone, log_line,
+    TargetGraph, Tone, log_line, set_raw_mode,
 };
 use ran_plugins::register_builtin_plugins;
 use std::io::IsTerminal;
@@ -107,6 +107,10 @@ struct Cli {
     #[arg(long)]
     quiet_app: bool,
 
+    /// Stream raw build tool stdout/stderr instead of compact Vite-style output
+    #[arg(short, long)]
+    verbose: bool,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -131,12 +135,16 @@ impl RawModeGuard {
         if !std::io::stdin().is_terminal() {
             return None;
         }
-        enable_raw_mode().ok().map(|()| Self)
+        enable_raw_mode().ok().map(|()| {
+            set_raw_mode(true);
+            Self
+        })
     }
 }
 
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
+        set_raw_mode(false);
         let _ = disable_raw_mode();
     }
 }
@@ -247,25 +255,32 @@ async fn run_dev(cli: Cli, registry: PluginRegistry) -> ran_core::Result<i32> {
             once: cli.once,
             launch: !cli.no_launch,
             quiet_app: cli.quiet_app,
+            verbose: cli.verbose,
         },
         registry,
     )
     .await?;
 
+    if !session.run_initial_build().await {
+        session.shutdown().await;
+        return Ok(1);
+    }
+
+    if cli.once {
+        session.shutdown().await;
+        return Ok(0);
+    }
+
     let (control_tx, control_rx) = mpsc::unbounded_channel();
     let hotkeys = session.hotkeys();
 
-    let _raw_guard = if !cli.once {
-        let guard = RawModeGuard::enter();
-        if guard.is_some() {
-            spawn_keyboard_loop(control_tx, hotkeys);
-        }
-        guard
-    } else {
-        None
-    };
+    // Enter raw mode only after initial build waves finish, with CRLF-safe printing enabled.
+    let _raw_guard = RawModeGuard::enter();
+    if _raw_guard.is_some() {
+        spawn_keyboard_loop(control_tx, hotkeys);
+    }
 
-    session.run(control_rx).await
+    session.run_watch_loop(control_rx).await
 }
 
 fn spawn_keyboard_loop(tx: mpsc::UnboundedSender<ControlCommand>, hotkeys: Vec<(char, String)>) {

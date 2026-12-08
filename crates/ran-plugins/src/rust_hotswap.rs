@@ -2,8 +2,7 @@ use crate::options::{opt_str, opt_usize, resolve_env_map};
 use async_trait::async_trait;
 use ran_core::{
     BuildOutcome, DevPlugin, HookContext, RanError, ReloadOutcome, ResolvedTargetContribution,
-    Result, Tone, interpolate, log_line, run_command_inherited, run_shell_inherited,
-    stop_matching_processes,
+    Result, interpolate, run_command_for_target, run_shell_for_target, stop_matching_processes,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -112,15 +111,16 @@ impl DevPlugin for RustHotswapPlugin {
     async fn build(&self, ctx: &HookContext) -> Result<BuildOutcome> {
         let env = resolve_env_map(ctx, &ctx.target.build_env);
 
-        // Allow projects with custom staging needs to supply `build_script`.
         if let Some(script) = opt_str(ctx, "build_script") {
             let script = interpolate(script, &ctx.workspace_root, &ctx.artifacts);
-            log_line(
+            let code = run_shell_for_target(
                 &ctx.target_id,
-                Tone::Magenta,
-                "Building dev runtime host...",
-            );
-            let code = run_shell_inherited(&script, &ctx.workspace_root, &env).await?;
+                &script,
+                &ctx.workspace_root,
+                &env,
+                ctx.verbose,
+            )
+            .await?;
             if code != 0 {
                 return Err(RanError::Plugin {
                     plugin: self.name().to_string(),
@@ -130,7 +130,7 @@ impl DevPlugin for RustHotswapPlugin {
             let link = Self::current_link(ctx);
             return Ok(BuildOutcome {
                 artifact: Some(link.to_string_lossy().into_owned()),
-                summary: Some("dev runtime host updated".to_string()),
+                summary: Some("hot-swap ready".to_string()),
                 ..Default::default()
             });
         }
@@ -142,12 +142,6 @@ impl DevPlugin for RustHotswapPlugin {
         let manifest_rel = opt_str(ctx, "manifest_path").unwrap_or("Cargo.toml");
         let manifest_path = ctx.workspace_root.join(manifest_rel);
 
-        log_line(
-            &ctx.target_id,
-            Tone::Magenta,
-            format!("Building Cargo package '{package}' (debug)..."),
-        );
-
         let cargo_args = vec![
             "build".to_string(),
             "--manifest-path".to_string(),
@@ -156,7 +150,15 @@ impl DevPlugin for RustHotswapPlugin {
             package.to_string(),
             "--lib".to_string(),
         ];
-        let code = run_command_inherited("cargo", &cargo_args, &ctx.workspace_root, &env).await?;
+        let code = run_command_for_target(
+            &ctx.target_id,
+            "cargo",
+            &cargo_args,
+            &ctx.workspace_root,
+            &env,
+            ctx.verbose,
+        )
+        .await?;
         if code != 0 {
             return Err(RanError::Plugin {
                 plugin: self.name().to_string(),
@@ -189,7 +191,8 @@ impl DevPlugin for RustHotswapPlugin {
         let staged_dylib = gen_dir.join(&dylib_name);
         std::fs::copy(&built_dylib, &staged_dylib)?;
 
-        let id_status = run_command_inherited(
+        let id_status = run_command_for_target(
+            &ctx.target_id,
             "install_name_tool",
             &[
                 "-id".to_string(),
@@ -198,6 +201,7 @@ impl DevPlugin for RustHotswapPlugin {
             ],
             &ctx.workspace_root,
             &BTreeMap::new(),
+            ctx.verbose,
         )
         .await?;
         if id_status != 0 {
@@ -223,8 +227,15 @@ impl DevPlugin for RustHotswapPlugin {
                 format!("-l{crate_stem}"),
                 "-Wl,-rpath,@executable_path".to_string(),
             ];
-            let cc_code =
-                run_command_inherited("xcrun", &clang_args, &ctx.workspace_root, &env).await?;
+            let cc_code = run_command_for_target(
+                &ctx.target_id,
+                "xcrun",
+                &clang_args,
+                &ctx.workspace_root,
+                &env,
+                ctx.verbose,
+            )
+            .await?;
             if cc_code != 0 {
                 return Err(RanError::Plugin {
                     plugin: self.name().to_string(),
@@ -233,12 +244,12 @@ impl DevPlugin for RustHotswapPlugin {
             }
         }
 
-        // Ad-hoc or Apple Development sign fresh inodes.
         for file in [&staged_dylib, &staged_bin] {
             if !file.exists() {
                 continue;
             }
-            let sign_code = run_command_inherited(
+            let sign_code = run_command_for_target(
+                &ctx.target_id,
                 "codesign",
                 &[
                     "--force".to_string(),
@@ -249,6 +260,7 @@ impl DevPlugin for RustHotswapPlugin {
                 ],
                 &ctx.workspace_root,
                 &BTreeMap::new(),
+                ctx.verbose,
             )
             .await?;
             if sign_code != 0 {
@@ -259,12 +271,12 @@ impl DevPlugin for RustHotswapPlugin {
             }
         }
 
-        // Atomically replace `current` symlink via temporary link + `mv -hf`.
         let tmp_link = staging_root.join(format!("current.tmp.{}", std::process::id()));
         let _ = std::fs::remove_file(&tmp_link);
         #[cfg(unix)]
         std::os::unix::fs::symlink(&gen_name, &tmp_link)?;
-        let mv_code = run_command_inherited(
+        let mv_code = run_command_for_target(
+            &ctx.target_id,
             "mv",
             &[
                 "-hf".to_string(),
@@ -273,6 +285,7 @@ impl DevPlugin for RustHotswapPlugin {
             ],
             &ctx.workspace_root,
             &BTreeMap::new(),
+            ctx.verbose,
         )
         .await?;
         if mv_code != 0 {
@@ -288,7 +301,7 @@ impl DevPlugin for RustHotswapPlugin {
         let link = Self::current_link(ctx);
         Ok(BuildOutcome {
             artifact: Some(link.to_string_lossy().into_owned()),
-            summary: Some(format!("staged {gen_name}")),
+            summary: Some("hot-swap ready".to_string()),
             ..Default::default()
         })
     }
@@ -301,14 +314,14 @@ impl DevPlugin for RustHotswapPlugin {
             .map(|p| p.to_string_lossy().into_owned());
         let match_prefix = format!("{}/gen-", staging_root.display());
         let cycled = stop_matching_processes(&match_prefix, keep_real.as_deref());
-        if cycled > 0 {
-            log_line(
-                &ctx.target_id,
-                Tone::Green,
-                format!("Hot-swapped runtime ({cycled} helper cycled; host app stayed open)"),
-            );
-        }
-        Ok(ReloadOutcome::default())
+        let summary = if cycled > 0 {
+            Some(format!(
+                "hot-swapped ({cycled} helper cycled · app stayed open)"
+            ))
+        } else {
+            None
+        };
+        Ok(ReloadOutcome { summary })
     }
 
     async fn teardown(&self, ctx: &HookContext) -> Result<()> {

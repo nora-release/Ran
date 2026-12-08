@@ -16,13 +16,16 @@ pub use config::{
 pub use error::{RanError, Result};
 pub use external_plugin::{ExternalPlugin, PluginRpcRequest, PluginRpcResponse};
 pub use graph::{PathMatcher, TargetGraph};
-pub use log::{Tone, log_line};
+pub use log::{
+    Tone, clear_screen, log_line, log_output_block, log_status, paint, print_blank, print_raw_line,
+    set_raw_mode,
+};
 pub use plugin::{
     BuildOutcome, ChangeHint, DevPlugin, HookContext, PluginRegistry, ReloadOutcome,
     ResolvedTargetContribution,
 };
 pub use process::{
-    LaunchSpec, ProcessSupervisor, run_command_inherited, run_shell_inherited,
+    LaunchSpec, ProcessSupervisor, run_command_for_target, run_shell_for_target,
     stop_matching_processes,
 };
 pub use runner::{ControlCommand, RanSession, SessionOptions};

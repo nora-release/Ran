@@ -2,8 +2,8 @@ use crate::options::{opt_bool, opt_str, resolve_cwd, resolve_env_map};
 use async_trait::async_trait;
 use ran_core::{
     BuildOutcome, DevPlugin, HookContext, LaunchSpec, RanError, ReloadOutcome,
-    ResolvedTargetContribution, Result, Tone, interpolate, log_line, run_command_inherited,
-    run_shell_inherited, stop_matching_processes,
+    ResolvedTargetContribution, Result, interpolate, run_command_for_target, run_shell_for_target,
+    stop_matching_processes,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -95,12 +95,8 @@ impl DevPlugin for XcodeMacosPlugin {
 
         if let Some(script) = opt_str(ctx, "build_script") {
             let script = interpolate(script, &ctx.workspace_root, &ctx.artifacts);
-            log_line(
-                &ctx.target_id,
-                Tone::Cyan,
-                format!("Running incremental macOS build ({configuration})..."),
-            );
-            let code = run_shell_inherited(&script, &cwd, &env).await?;
+            let code =
+                run_shell_for_target(&ctx.target_id, &script, &cwd, &env, ctx.verbose).await?;
             if code != 0 {
                 return Err(RanError::Plugin {
                     plugin: self.name().to_string(),
@@ -146,12 +142,15 @@ impl DevPlugin for XcodeMacosPlugin {
             }
             args.push("build".to_string());
 
-            log_line(
+            let code = run_command_for_target(
                 &ctx.target_id,
-                Tone::Cyan,
-                format!("Building macOS app ({configuration})..."),
-            );
-            let code = run_command_inherited("xcodebuild", &args, &cwd, &env).await?;
+                "xcodebuild",
+                &args,
+                &cwd,
+                &env,
+                ctx.verbose,
+            )
+            .await?;
             if code != 0 {
                 return Err(RanError::Plugin {
                     plugin: self.name().to_string(),
@@ -175,8 +174,15 @@ impl DevPlugin for XcodeMacosPlugin {
                     }
                 }
                 sign_args.push(app.to_string_lossy().into_owned());
-                let sign_code =
-                    run_command_inherited("codesign", &sign_args, &cwd, &BTreeMap::new()).await?;
+                let sign_code = run_command_for_target(
+                    &ctx.target_id,
+                    "codesign",
+                    &sign_args,
+                    &cwd,
+                    &BTreeMap::new(),
+                    ctx.verbose,
+                )
+                .await?;
                 if sign_code != 0 {
                     return Err(RanError::Plugin {
                         plugin: self.name().to_string(),
@@ -188,7 +194,7 @@ impl DevPlugin for XcodeMacosPlugin {
 
         Ok(BuildOutcome {
             artifact: Some(Self::app_bundle_path(ctx).to_string_lossy().into_owned()),
-            summary: Some("macOS app built".to_string()),
+            summary: Some(format!("{}.app built", Self::scheme(ctx))),
             ..Default::default()
         })
     }
@@ -212,11 +218,8 @@ impl DevPlugin for XcodeMacosPlugin {
                 },
             )
             .await?;
-        log_line(
-            &ctx.target_id,
-            Tone::Green,
-            format!("Launched app (pid {pid})"),
-        );
-        Ok(ReloadOutcome::default())
+        Ok(ReloadOutcome {
+            summary: Some(format!("running · pid {pid}")),
+        })
     }
 }

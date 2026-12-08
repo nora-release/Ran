@@ -2,7 +2,7 @@ use crate::config::{RanConfig, ReloadStrategy, TargetConfig};
 use crate::error::Result;
 use crate::external_plugin::ExternalPlugin;
 use crate::graph::{PathMatcher, TargetGraph};
-use crate::log::{Tone, log_line};
+use crate::log::{Tone, clear_screen, log_line, log_status, paint, print_blank, print_raw_line};
 use crate::plugin::{DevPlugin, HookContext, PluginRegistry};
 use crate::process::ProcessSupervisor;
 use crate::signing::resolve_debug_sign_identity;
@@ -21,6 +21,7 @@ pub struct SessionOptions {
     pub once: bool,
     pub launch: bool,
     pub quiet_app: bool,
+    pub verbose: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -106,7 +107,6 @@ impl RanSession {
             .unwrap_or_else(|| PathBuf::from("."));
         let config = RanConfig::load(&config_path)?;
 
-        // Register any external JSON-RPC plugins declared in ran.toml.
         for (name, spec) in &config.plugins {
             registry.register_arc(
                 name.clone(),
@@ -133,6 +133,7 @@ impl RanSession {
                 artifacts: artifacts.clone(),
                 launch_enabled: options.launch,
                 quiet_app: options.quiet_app,
+                verbose: options.verbose,
                 changed_files: Vec::new(),
                 change_flags: BTreeMap::new(),
                 supervisor: supervisor.clone(),
@@ -191,43 +192,46 @@ impl RanSession {
         keys
     }
 
-    pub async fn run(
-        &mut self,
-        mut control_rx: mpsc::UnboundedReceiver<ControlCommand>,
-    ) -> Result<i32> {
+    /// Runs the initial startup waves before entering watch mode.
+    pub async fn run_initial_build(&mut self) -> bool {
         let start = Instant::now();
-        let active_list = self.graph.active_targets().join(" + ");
-        log_line(
-            "ran",
-            Tone::BoldCyan,
-            format!("Starting dev session ({active_list})"),
-        );
+        let active_list = self.graph.active_targets().join(" · ");
+        print_blank();
+        print_raw_line(&format!(
+            "  {}  {}  {}",
+            paint(Tone::BoldGreen, "RAN"),
+            paint(Tone::Dim, concat!("v", env!("CARGO_PKG_VERSION"))),
+            paint(Tone::Dim, &format!("building {active_list}...")),
+        ));
+        print_blank();
 
         if !self
             .run_waves(
                 self.graph.startup_waves().to_vec(),
                 &PendingChanges::default(),
+                true,
             )
             .await
         {
-            self.shutdown().await;
-            return Ok(1);
+            return false;
         }
 
-        log_line(
-            "ran",
-            Tone::Green,
-            format!(
-                "Initial build ready in {:.1}s",
-                start.elapsed().as_secs_f64()
+        print_blank();
+        print_raw_line(&format!(
+            "  {}  {}",
+            paint(Tone::BoldGreen, "ready"),
+            paint(
+                Tone::Dim,
+                &format!("in {:.1}s", start.elapsed().as_secs_f64()),
             ),
-        );
+        ));
+        true
+    }
 
-        if self.options.once {
-            self.shutdown().await;
-            return Ok(0);
-        }
-
+    pub async fn run_watch_loop(
+        &mut self,
+        mut control_rx: mpsc::UnboundedReceiver<ControlCommand>,
+    ) -> Result<i32> {
         let all_patterns: Vec<String> = self
             .targets
             .values()
@@ -236,7 +240,7 @@ impl RanSession {
         let (_watcher, mut fs_rx) =
             WorkspaceWatcher::start(self.workspace_root.clone(), &all_patterns)?;
 
-        self.print_ready_banner();
+        self.print_ready_footer();
 
         let debounce = Duration::from_millis(self.config.dev.debounce_ms);
         let mut pending = PendingChanges::default();
@@ -259,12 +263,13 @@ impl RanSession {
                 Some(cmd) = control_rx.recv() => {
                     match cmd {
                         ControlCommand::Shutdown => {
-                            log_line("ran", Tone::Cyan, "Stopping dev session...");
+                            print_blank();
+                            log_line("ran", Tone::Dim, "shutting down...");
                             break;
                         }
                         ControlCommand::ClearScreen => {
-                            print!("\x1Bc");
-                            self.print_ready_banner();
+                            clear_screen();
+                            self.print_ready_footer();
                         }
                         ControlCommand::RelaunchApps => {
                             self.relaunch_stopped_apps().await;
@@ -300,7 +305,8 @@ impl RanSession {
                     }
                 }
                 _ = tokio::signal::ctrl_c() => {
-                    log_line("ran", Tone::Cyan, "Received Ctrl+C, shutting down...");
+                    print_blank();
+                    log_line("ran", Tone::Dim, "shutting down...");
                     break;
                 }
             }
@@ -352,26 +358,27 @@ impl RanSession {
         let preview = batch
             .summary_files
             .iter()
-            .take(3)
+            .take(2)
             .cloned()
             .collect::<Vec<_>>()
             .join(", ");
-        let extra = if batch.summary_files.len() > 3 {
-            format!(" (+{} more)", batch.summary_files.len() - 3)
+        let extra = if batch.summary_files.len() > 2 {
+            format!(" (+{} more)", batch.summary_files.len() - 2)
         } else {
             String::new()
         };
-        log_line(
-            "watch",
-            Tone::Yellow,
-            format!("Change detected: {preview}{extra}"),
-        );
+        log_line("watch", Tone::Yellow, format!("{preview}{extra}"));
 
         let waves = self.graph.waves_for_subset(&batch.targets);
-        let _ = self.run_waves(waves, &batch).await;
+        let _ = self.run_waves(waves, &batch, false).await;
     }
 
-    async fn run_waves(&mut self, waves: Vec<Vec<String>>, batch: &PendingChanges) -> bool {
+    async fn run_waves(
+        &mut self,
+        waves: Vec<Vec<String>>,
+        batch: &PendingChanges,
+        is_startup: bool,
+    ) -> bool {
         for wave in waves {
             let mut join_set = JoinSet::new();
             for target_id in wave {
@@ -397,6 +404,7 @@ impl RanSession {
                     artifacts: self.artifacts.clone(),
                     launch_enabled: self.options.launch,
                     quiet_app: self.options.quiet_app,
+                    verbose: self.options.verbose,
                     changed_files,
                     change_flags,
                     supervisor: self.supervisor.clone(),
@@ -412,37 +420,58 @@ impl RanSession {
                         Ok(o) => o,
                         Err(err) => return (target_id, Err(err), started.elapsed()),
                     };
-                    if reload_strategy != ReloadStrategy::None
-                        && let Err(err) = plugin.reload(&ctx, &outcome).await
-                    {
-                        return (target_id, Err(err), started.elapsed());
-                    }
-                    (target_id, Ok(outcome), started.elapsed())
+                    let reload_summary = if reload_strategy != ReloadStrategy::None {
+                        match plugin.reload(&ctx, &outcome).await {
+                            Ok(r) => r.summary,
+                            Err(err) => return (target_id, Err(err), started.elapsed()),
+                        }
+                    } else {
+                        None
+                    };
+                    (target_id, Ok((outcome, reload_summary)), started.elapsed())
                 });
             }
 
             let mut wave_ok = true;
             while let Some(joined) = join_set.join_next().await {
                 match joined {
-                    Ok((target_id, Ok(outcome), elapsed)) => {
+                    Ok((target_id, Ok((outcome, reload_summary)), elapsed)) => {
                         if let Some(artifact) = outcome.artifact {
                             self.artifacts.insert(target_id.clone(), artifact);
                         }
-                        if let Some(summary) = outcome.summary {
+                        let detail = reload_summary
+                            .or(outcome.summary)
+                            .unwrap_or_else(|| "ready".to_string());
+                        if is_startup {
+                            log_status(
+                                "➜",
+                                Tone::Green,
+                                &target_id,
+                                &detail,
+                                Some(elapsed.as_secs_f64()),
+                            );
+                        } else {
                             log_line(
                                 &target_id,
                                 Tone::Green,
-                                format!("{summary} ({:.1}s)", elapsed.as_secs_f64()),
+                                format!(
+                                    "{detail}  {}",
+                                    paint(Tone::Dim, &format!("{:.1}s", elapsed.as_secs_f64()))
+                                ),
                             );
                         }
                     }
                     Ok((target_id, Err(err), _)) => {
                         wave_ok = false;
-                        log_line(
-                            &target_id,
-                            Tone::Red,
-                            format!("{err} — fix error and save again"),
-                        );
+                        if is_startup {
+                            log_status("✗", Tone::Red, &target_id, &err.to_string(), None);
+                        } else {
+                            log_line(
+                                &target_id,
+                                Tone::Red,
+                                format!("{err} (fix and save to retry)"),
+                            );
+                        }
                     }
                     Err(join_err) => {
                         wave_ok = false;
@@ -461,23 +490,23 @@ impl RanSession {
     async fn relaunch_stopped_apps(&self) {
         let ids = self.supervisor.managed_ids().await;
         if ids.is_empty() {
-            log_line("ran", Tone::Dim, "No supervised app targets to reopen.");
+            log_line("ran", Tone::Dim, "no supervised app targets to reopen");
             return;
         }
         for id in ids {
             if self.supervisor.is_running(&id).await {
-                log_line(&id, Tone::Dim, "Already running.");
+                log_line(&id, Tone::Dim, "already running");
                 continue;
             }
             match self.supervisor.relaunch_last(&id).await {
-                Ok(Some(pid)) => log_line(&id, Tone::Green, format!("Reopened (pid {pid})")),
+                Ok(Some(pid)) => log_line(&id, Tone::Green, format!("reopened (pid {pid})")),
                 Ok(None) => {}
-                Err(err) => log_line(&id, Tone::Red, format!("Could not reopen: {err}")),
+                Err(err) => log_line(&id, Tone::Red, format!("could not reopen: {err}")),
             }
         }
     }
 
-    async fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         for target in self.targets.values() {
             let ctx = HookContext {
                 workspace_root: self.workspace_root.clone(),
@@ -487,6 +516,7 @@ impl RanSession {
                 artifacts: self.artifacts.clone(),
                 launch_enabled: self.options.launch,
                 quiet_app: self.options.quiet_app,
+                verbose: self.options.verbose,
                 changed_files: Vec::new(),
                 change_flags: BTreeMap::new(),
                 supervisor: self.supervisor.clone(),
@@ -496,26 +526,44 @@ impl RanSession {
         self.supervisor.stop_all().await;
     }
 
-    fn print_ready_banner(&self) {
-        log_line("ran", Tone::BoldCyan, "Live dev ready:");
-        for id in self.graph.active_targets() {
-            if let Some(target) = self.targets.get(id) {
-                log_line(
-                    "ran",
-                    Tone::Dim,
-                    format!("  • {id} ({})", target.plugin.name()),
-                );
-            }
-        }
+    fn print_ready_footer(&self) {
         let mut keys: Vec<String> = self
             .hotkeys()
             .into_iter()
-            .map(|(ch, id)| format!("[{ch}] {id}"))
+            .map(|(ch, id)| {
+                format!(
+                    "{} {}",
+                    paint(Tone::Bold, &ch.to_string()),
+                    paint(Tone::Dim, &id)
+                )
+            })
             .collect();
-        keys.push("[f] full".to_string());
-        keys.push("[o] reopen".to_string());
-        keys.push("[c] clear".to_string());
-        keys.push("[q] quit".to_string());
-        log_line("ran", Tone::Dim, format!("  • Keys: {}", keys.join("  ")));
+        keys.push(format!(
+            "{} {}",
+            paint(Tone::Bold, "f"),
+            paint(Tone::Dim, "full")
+        ));
+        keys.push(format!(
+            "{} {}",
+            paint(Tone::Bold, "o"),
+            paint(Tone::Dim, "reopen")
+        ));
+        keys.push(format!(
+            "{} {}",
+            paint(Tone::Bold, "c"),
+            paint(Tone::Dim, "clear")
+        ));
+        keys.push(format!(
+            "{} {}",
+            paint(Tone::Bold, "q"),
+            paint(Tone::Dim, "quit")
+        ));
+
+        print_raw_line(&format!(
+            "  {}  {}",
+            paint(Tone::Dim, "keys"),
+            keys.join(&paint(Tone::Dim, "  ·  ")),
+        ));
+        print_blank();
     }
 }

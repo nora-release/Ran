@@ -1,5 +1,5 @@
 use crate::error::{RanError, Result};
-use crate::log::{Tone, log_line};
+use crate::log::{Tone, log_line, log_output_block, print_raw_line};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -9,32 +9,95 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::{Duration, timeout};
 
-/// Runs a build/helper command with inherited stdio and returns its exit code.
-pub async fn run_command_inherited(
+/// Runs a build/helper command.
+///
+/// In default quiet mode (`verbose == false`), stdout and stderr are captured and only
+/// printed if the command fails, keeping the dev console clean like Vite.
+/// In verbose mode (`verbose == true`), lines are streamed live with CRLF-safe formatting.
+pub async fn run_command_for_target(
+    target_id: &str,
     program: &str,
     args: &[String],
     cwd: &Path,
     env: &BTreeMap<String, String>,
+    verbose: bool,
 ) -> Result<i32> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(cwd)
         .envs(env)
         .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
-    let status = cmd.status().await?;
-    Ok(status.code().unwrap_or(1))
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let out_buf = Arc::clone(&captured);
+    let out_task = tokio::spawn(async move {
+        if let Some(stream) = stdout {
+            let mut lines = BufReader::new(stream).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if verbose {
+                    print_raw_line(&format!("  │ {line}"));
+                } else {
+                    out_buf.lock().await.push(line);
+                }
+            }
+        }
+    });
+
+    let err_buf = Arc::clone(&captured);
+    let err_task = tokio::spawn(async move {
+        if let Some(stream) = stderr {
+            let mut lines = BufReader::new(stream).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if verbose {
+                    print_raw_line(&format!("  │ {line}"));
+                } else {
+                    err_buf.lock().await.push(line);
+                }
+            }
+        }
+    });
+
+    let status = child.wait().await?;
+    let _ = out_task.await;
+    let _ = err_task.await;
+
+    let code = status.code().unwrap_or(1);
+    if code != 0 && !verbose {
+        let lines = captured.lock().await;
+        if !lines.is_empty() {
+            // Show the most relevant tail (up to 80 lines) so huge logs don't flood the screen.
+            let start = lines.len().saturating_sub(80);
+            let joined = lines[start..].join("\n");
+            log_output_block(target_id, &joined);
+        }
+    }
+    Ok(code)
 }
 
-/// Runs a command via `/bin/sh -c` with inherited stdio.
-pub async fn run_shell_inherited(
+/// Runs a shell script via `/bin/sh -c` with clean capture-on-success / dump-on-error behavior.
+pub async fn run_shell_for_target(
+    target_id: &str,
     script: &str,
     cwd: &Path,
     env: &BTreeMap<String, String>,
+    verbose: bool,
 ) -> Result<i32> {
-    run_command_inherited("/bin/sh", &["-c".to_string(), script.to_string()], cwd, env).await
+    run_command_for_target(
+        target_id,
+        "/bin/sh",
+        &["-c".to_string(), script.to_string()],
+        cwd,
+        env,
+        verbose,
+    )
+    .await
 }
 
 /// Stops any running helper processes whose command line contains `match_prefix`,

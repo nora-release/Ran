@@ -2,10 +2,10 @@ use crate::options::{opt_str, opt_string_list, resolve_env_map};
 use async_trait::async_trait;
 use ran_core::{
     BuildOutcome, ChangeHint, DevPlugin, HookContext, RanError, ResolvedTargetContribution, Result,
-    TargetConfig, Tone, interpolate, log_line, run_command_inherited, run_shell_inherited,
+    TargetConfig, interpolate, run_command_for_target, run_shell_for_target,
 };
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Fast incremental SwiftPM CLI plugin (`uses = "swift-cli"`).
 /// Handles inode-safe binary replacement (avoiding macOS codesign cache SIGKILLs),
@@ -33,6 +33,13 @@ impl SwiftCliPlugin {
 
     fn staged_binary(ctx: &HookContext) -> PathBuf {
         Self::staging_dir(ctx).join(Self::product(ctx))
+    }
+
+    fn display_rel(ctx: &HookContext, path: &Path) -> String {
+        path.strip_prefix(&ctx.workspace_root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -80,16 +87,14 @@ impl DevPlugin for SwiftCliPlugin {
 
         if let Some(script) = opt_str(ctx, "build_script") {
             let script = interpolate(script, &ctx.workspace_root, &ctx.artifacts);
-            log_line(
+            let code = run_shell_for_target(
                 &ctx.target_id,
-                Tone::Cyan,
-                if rebuild_syntax {
-                    "Building Swift CLI + syntax assets..."
-                } else {
-                    "Building Swift CLI..."
-                },
-            );
-            let code = run_shell_inherited(&script, &ctx.workspace_root, &env).await?;
+                &script,
+                &ctx.workspace_root,
+                &env,
+                ctx.verbose,
+            )
+            .await?;
             if code != 0 {
                 return Err(RanError::Plugin {
                     plugin: self.name().to_string(),
@@ -99,7 +104,7 @@ impl DevPlugin for SwiftCliPlugin {
             let staged = Self::staged_binary(ctx);
             return Ok(BuildOutcome {
                 artifact: Some(staged.to_string_lossy().into_owned()),
-                summary: Some(format!("CLI ready: {}", staged.display())),
+                summary: Some(Self::display_rel(ctx, &staged)),
                 ..Default::default()
             });
         }
@@ -123,12 +128,15 @@ impl DevPlugin for SwiftCliPlugin {
         ];
         args.extend(opt_string_list(ctx, "extra_flags"));
 
-        log_line(
+        let code = run_command_for_target(
             &ctx.target_id,
-            Tone::Cyan,
-            format!("Building SwiftPM CLI ({configuration})..."),
-        );
-        let code = run_command_inherited(&swift, &args, &ctx.workspace_root, &env).await?;
+            &swift,
+            &args,
+            &ctx.workspace_root,
+            &env,
+            ctx.verbose,
+        )
+        .await?;
         if code != 0 {
             return Err(RanError::Plugin {
                 plugin: self.name().to_string(),
@@ -136,7 +144,6 @@ impl DevPlugin for SwiftCliPlugin {
             });
         }
 
-        // Locate built product path.
         let mut show_args = args;
         show_args.push("--show-bin-path".to_string());
         let bin_output = std::process::Command::new(&swift)
@@ -156,7 +163,6 @@ impl DevPlugin for SwiftCliPlugin {
         let staging_dir = Self::staging_dir(ctx);
         std::fs::create_dir_all(&staging_dir)?;
 
-        // Delete before copy so macOS never reuses an invalidated inode signature.
         let staged_bin = staging_dir.join(&product);
         let _ = std::fs::remove_file(&staged_bin);
         std::fs::copy(&built_bin, &staged_bin)?;
@@ -178,7 +184,7 @@ impl DevPlugin for SwiftCliPlugin {
 
         Ok(BuildOutcome {
             artifact: Some(staged_bin.to_string_lossy().into_owned()),
-            summary: Some(format!("CLI ready: {}", staged_bin.display())),
+            summary: Some(Self::display_rel(ctx, &staged_bin)),
             ..Default::default()
         })
     }

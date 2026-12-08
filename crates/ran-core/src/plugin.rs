@@ -17,6 +17,7 @@ pub struct HookContext {
     pub artifacts: BTreeMap<String, String>,
     pub launch_enabled: bool,
     pub quiet_app: bool,
+    pub verbose: bool,
     pub changed_files: Vec<String>,
     pub change_flags: BTreeMap<String, String>,
     pub supervisor: ProcessSupervisor,
