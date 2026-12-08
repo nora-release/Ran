@@ -628,6 +628,7 @@ dependencies = [
  "async-trait",
  "ran-core",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

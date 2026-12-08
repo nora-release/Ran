@@ -113,6 +113,15 @@ pub fn terminate_matching_processes(match_prefix: &str, keep_substring: Option<&
 }
 
 fn find_matching_pids(match_prefix: &str, keep_substring: Option<&str>) -> Vec<u32> {
+    matching_processes(match_prefix, keep_substring)
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// The process ID and command line of each process whose command line contains
+/// `match_prefix`, leaving out this process and any matching `keep_substring`.
+pub fn matching_processes(match_prefix: &str, keep_substring: Option<&str>) -> Vec<(u32, String)> {
     let output = match std::process::Command::new("pgrep")
         .args(["-fl", match_prefix])
         .output()
@@ -123,7 +132,7 @@ fn find_matching_pids(match_prefix: &str, keep_substring: Option<&str>) -> Vec<u
 
     let current_pid = std::process::id();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut pids = Vec::new();
+    let mut processes = Vec::new();
 
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -141,10 +150,27 @@ fn find_matching_pids(match_prefix: &str, keep_substring: Option<&str>) -> Vec<u
         {
             continue;
         }
-        pids.push(pid);
+        processes.push((pid, cmdline.to_string()));
     }
 
-    pids
+    processes
+}
+
+/// Sends `signal` (a name `kill` accepts, such as `TERM` or `USR2`) to `pid`.
+pub fn signal_process(pid: u32, signal: &str) -> bool {
+    std::process::Command::new("kill")
+        .args([format!("-{signal}"), pid.to_string()])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Whether a process with this ID still exists.
+pub fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0".to_string(), pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn stop_matching_processes_inner(
@@ -186,6 +212,11 @@ fn stop_matching_processes_inner(
     signaled
 }
 
+/// Whether a supervised process's output line reaches the console.
+pub fn shows_line(line: &str, ignore: &[String]) -> bool {
+    !line.trim().is_empty() && !ignore.iter().any(|pattern| line.contains(pattern.as_str()))
+}
+
 #[derive(Debug, Clone)]
 pub struct LaunchSpec {
     pub executable: PathBuf,
@@ -205,11 +236,36 @@ struct ManagedEntry {
 #[derive(Clone, Default)]
 pub struct ProcessSupervisor {
     entries: Arc<Mutex<BTreeMap<String, ManagedEntry>>>,
+    log_ignore: Arc<BTreeMap<String, Vec<String>>>,
 }
 
 impl ProcessSupervisor {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A supervisor that leaves out each target's output lines containing one of its patterns.
+    pub fn with_log_ignore(log_ignore: BTreeMap<String, Vec<String>>) -> Self {
+        Self {
+            entries: Arc::default(),
+            log_ignore: Arc::new(log_ignore),
+        }
+    }
+
+    fn forward_lines<R>(&self, target_id: &str, reader: R)
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    {
+        let tag = target_id.to_string();
+        let ignore = self.log_ignore.get(target_id).cloned().unwrap_or_default();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(reader).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if shows_line(&line, &ignore) {
+                    log_line(&tag, Tone::Dim, line);
+                }
+            }
+        });
     }
 
     pub async fn launch(&self, target_id: &str, spec: LaunchSpec) -> Result<u32> {
@@ -240,26 +296,10 @@ impl ProcessSupervisor {
 
         if !spec.quiet {
             if let Some(stdout) = child.stdout.take() {
-                let tag = target_id.to_string();
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(stdout).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        if !line.trim().is_empty() {
-                            log_line(&tag, Tone::Dim, line);
-                        }
-                    }
-                });
+                self.forward_lines(target_id, stdout);
             }
             if let Some(stderr) = child.stderr.take() {
-                let tag = target_id.to_string();
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(stderr).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        if !line.trim().is_empty() {
-                            log_line(&tag, Tone::Dim, line);
-                        }
-                    }
-                });
+                self.forward_lines(target_id, stderr);
             }
         }
 
@@ -353,5 +393,26 @@ async fn terminate_child(child: &mut Child) {
     {
         let _ = child.kill().await;
         let _ = child.wait().await;
+    }
+}
+
+#[cfg(test)]
+mod log_filter_tests {
+    use super::shows_line;
+
+    #[test]
+    fn ignored_and_blank_lines_stay_out_of_the_console() {
+        let ignore = vec!["TSM AdjustCapsLock".to_string(), "IMKCFRunLoop".to_string()];
+        assert!(!shows_line(
+            "2026-12-08 Nora[1:2] TSM AdjustCapsLockLEDForKeyTransitionHandling",
+            &ignore
+        ));
+        assert!(!shows_line(
+            "error messaging the mach port for IMKCFRunLoopWakeUpReliable",
+            &ignore
+        ));
+        assert!(!shows_line("   ", &ignore));
+        assert!(shows_line("Nora: plugin host failed to start", &ignore));
+        assert!(shows_line("anything", &[]));
     }
 }

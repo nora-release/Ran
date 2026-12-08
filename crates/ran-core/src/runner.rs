@@ -117,7 +117,16 @@ impl RanSession {
         let graph = TargetGraph::build(&config, options.only.as_deref())?;
         let global_ignore = PathMatcher::compile(&config.dev.ignore)?;
         let sign_identity = resolve_debug_sign_identity();
-        let supervisor = ProcessSupervisor::new();
+        let supervisor = ProcessSupervisor::with_log_ignore(
+            graph
+                .active_targets()
+                .iter()
+                .filter_map(|id| {
+                    let patterns = &config.targets.get(id.as_str())?.log_ignore;
+                    (!patterns.is_empty()).then(|| (id.to_string(), patterns.clone()))
+                })
+                .collect(),
+        );
         let mut artifacts = BTreeMap::new();
         let mut targets = BTreeMap::new();
 

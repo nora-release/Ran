@@ -1,9 +1,9 @@
 use async_trait::async_trait;
-use ran_core::options::{opt_str, opt_usize, resolve_env_map};
+use ran_core::options::{opt_str, opt_string_list, opt_usize, resolve_env_map};
 use ran_core::{
     BuildOutcome, DevPlugin, HookContext, RanError, ReloadOutcome, ResolvedTargetContribution,
-    Result, interpolate, run_command_for_target, run_shell_for_target, stop_matching_processes,
-    terminate_matching_processes,
+    Result, Tone, interpolate, log_line, matching_processes, process_alive, run_command_for_target,
+    run_shell_for_target, signal_process, stop_matching_processes, terminate_matching_processes,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -94,6 +94,76 @@ impl RustHotswapPlugin {
         for old in gens.into_iter().skip(keep) {
             let _ = std::fs::remove_dir_all(old);
         }
+    }
+}
+
+/// Retires the previous generation's long-lived helpers without cutting their work short:
+/// each gets `signal` and exits once it is idle, and its host starts the new generation.
+/// Short-lived commands of that generation are left to finish on their own.
+struct RetirePlan {
+    signal: String,
+    matches: Vec<String>,
+    timeout: std::time::Duration,
+}
+
+impl RetirePlan {
+    /// How long an idle helper is given to exit before the swap is reported as waiting.
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+    fn retires(&self, cmdline: &str) -> bool {
+        self.matches.is_empty() || self.matches.iter().any(|m| cmdline.contains(m.as_str()))
+    }
+
+    async fn run(&self, target_id: &str, match_prefix: &str, keep: Option<&str>) -> Option<String> {
+        let helpers: Vec<u32> = matching_processes(match_prefix, keep)
+            .into_iter()
+            .filter(|(_, cmdline)| self.retires(cmdline))
+            .filter(|(pid, _)| signal_process(*pid, &self.signal))
+            .map(|(pid, _)| pid)
+            .collect();
+        if helpers.is_empty() {
+            return None;
+        }
+        let started = std::time::Instant::now();
+        while started.elapsed() < Self::SETTLE {
+            if !helpers.iter().any(|pid| process_alive(*pid)) {
+                return Some(format!(
+                    "hot-swapped ({} helper cycled · app stayed open)",
+                    helpers.len()
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let busy = helpers.iter().filter(|pid| process_alive(**pid)).count();
+        let tag = target_id.to_string();
+        let timeout = self.timeout;
+        tokio::spawn(async move {
+            while started.elapsed() < timeout {
+                if !helpers.iter().any(|pid| process_alive(*pid)) {
+                    log_line(
+                        &tag,
+                        Tone::Green,
+                        format!(
+                            "hot-swapped once runs finished ({:.0}s)",
+                            started.elapsed().as_secs_f64()
+                        ),
+                    );
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            for pid in helpers.iter().filter(|pid| process_alive(**pid)) {
+                signal_process(*pid, "TERM");
+            }
+            log_line(
+                &tag,
+                Tone::Yellow,
+                "helpers stayed busy; stopped them to swap",
+            );
+        });
+        Some(format!(
+            "swap queued · {busy} helper finishing its run, app stayed open"
+        ))
     }
 }
 
@@ -319,6 +389,19 @@ impl DevPlugin for RustHotswapPlugin {
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
         let match_prefix = format!("{}/gen-", staging_root.display());
+        if let Some(signal) = opt_str(ctx, "retire_signal") {
+            let retire = RetirePlan {
+                signal: signal.to_string(),
+                matches: opt_string_list(ctx, "retire_match"),
+                timeout: std::time::Duration::from_secs(
+                    opt_usize(ctx, "retire_timeout_secs", 900) as u64
+                ),
+            };
+            let summary = retire
+                .run(&ctx.target_id, &match_prefix, keep_real.as_deref())
+                .await;
+            return Ok(ReloadOutcome { summary });
+        }
         let cycled = stop_matching_processes(&match_prefix, keep_real.as_deref());
         let summary = if cycled > 0 {
             Some(format!(
@@ -334,5 +417,71 @@ impl DevPlugin for RustHotswapPlugin {
         let match_prefix = format!("{}/gen-", Self::staging_root(ctx).display());
         let _ = terminate_matching_processes(&match_prefix, None);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod retire_tests {
+    use super::RetirePlan;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Kills the helper if the test ends before it does, so no shell outlives the test.
+    struct Helper(Child);
+
+    impl Drop for Helper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn helper(marker: &str, role: &str, on_retire: &str) -> Helper {
+        let script =
+            format!("trap '{on_retire}' USR2; while :; do sleep 0.05; done # {marker} {role}");
+        Helper(
+            Command::new("sh")
+                .args(["-c", &script])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_retired_helper_exits_once_idle_and_one_shot_commands_are_left_alone() {
+        let marker = format!("ran-retire-test-{}", std::process::id());
+        let mut serving = helper(&marker, "serve", "sleep 0.2; exit 0");
+        let one_shot = helper(&marker, "list", "exit 9");
+        let serving_pid = serving.0.id();
+        // The host reaps its helpers as they exit; here the test plays the host.
+        let (exited, exit) = mpsc::channel();
+        let waiting = std::thread::spawn(move || {
+            let _ = exited.send(serving.0.wait().map(|status| status.success()));
+            serving
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let plan = RetirePlan {
+            signal: "USR2".to_string(),
+            matches: vec!["serve".to_string()],
+            timeout: Duration::from_secs(5),
+        };
+
+        let summary = plan.run("runtime", &marker, None).await;
+
+        assert_eq!(
+            summary.as_deref(),
+            Some("hot-swapped (1 helper cycled · app stayed open)")
+        );
+        let exited = exit.recv_timeout(Duration::from_secs(2));
+        if exited.is_err() {
+            super::signal_process(serving_pid, "KILL");
+        }
+        drop(waiting.join());
+        assert!(exited.unwrap().unwrap());
+        let mut one_shot = one_shot;
+        assert!(one_shot.0.try_wait().unwrap().is_none());
     }
 }

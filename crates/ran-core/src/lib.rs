@@ -28,8 +28,8 @@ pub use plugin::{
     ResolvedTargetContribution,
 };
 pub use process::{
-    LaunchSpec, ProcessSupervisor, run_command_for_target, run_shell_for_target,
-    stop_matching_processes, terminate_matching_processes,
+    LaunchSpec, ProcessSupervisor, matching_processes, process_alive, run_command_for_target,
+    run_shell_for_target, signal_process, stop_matching_processes, terminate_matching_processes,
 };
 pub use runner::{ControlCommand, RanSession, SessionOptions};
 pub use signing::resolve_debug_sign_identity;

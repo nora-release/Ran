@@ -102,6 +102,10 @@ pub struct TargetConfig {
     /// Optional single-character interactive hotkey in the `ran` console.
     #[serde(default)]
     pub hotkey: Option<String>,
+    /// Lines a supervised app or daemon prints that the console leaves out: any
+    /// line containing one of these strings, such as a system framework's noise.
+    #[serde(default)]
+    pub log_ignore: Vec<String>,
     /// Plugin-specific options passed verbatim to the target's plugin.
     #[serde(flatten)]
     pub options: toml::map::Map<String, toml::Value>,
