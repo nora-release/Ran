@@ -1,0 +1,251 @@
+use crate::error::{RanError, Result};
+use crate::log::{Tone, log_line};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+use tokio::time::{Duration, timeout};
+
+/// Runs a build/helper command with inherited stdio and returns its exit code.
+pub async fn run_command_inherited(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<i32> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(cwd)
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+
+    let status = cmd.status().await?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// Runs a command via `/bin/sh -c` with inherited stdio.
+pub async fn run_shell_inherited(
+    script: &str,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<i32> {
+    run_command_inherited("/bin/sh", &["-c".to_string(), script.to_string()], cwd, env).await
+}
+
+/// Stops any running helper processes whose command line contains `match_prefix`,
+/// skipping any process matching `keep_substring`. Used by `rust-hotswap` to cycle
+/// old runtime helper generations without restarting the host desktop app.
+pub fn stop_matching_processes(match_prefix: &str, keep_substring: Option<&str>) -> usize {
+    let output = match std::process::Command::new("pgrep")
+        .args(["-fl", match_prefix])
+        .output()
+    {
+        Ok(out) if out.status.success() => out,
+        _ => return 0,
+    };
+
+    let current_pid = std::process::id();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut signaled = 0;
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let Some((pid_str, cmdline)) = trimmed.split_once(' ') else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == current_pid {
+            continue;
+        }
+        if let Some(keep) = keep_substring
+            && cmdline.contains(keep)
+        {
+            continue;
+        }
+        if std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            signaled += 1;
+        }
+    }
+
+    signaled
+}
+
+#[derive(Debug, Clone)]
+pub struct LaunchSpec {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: BTreeMap<String, String>,
+    pub quiet: bool,
+}
+
+struct ManagedEntry {
+    spec: LaunchSpec,
+    child: Option<Child>,
+    intentional_stop: bool,
+}
+
+/// Tracks long-running supervised processes (desktop apps or daemons) keyed by target ID.
+#[derive(Clone, Default)]
+pub struct ProcessSupervisor {
+    entries: Arc<Mutex<BTreeMap<String, ManagedEntry>>>,
+}
+
+impl ProcessSupervisor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn launch(&self, target_id: &str, spec: LaunchSpec) -> Result<u32> {
+        self.stop(target_id).await;
+
+        if !spec.executable.exists() {
+            return Err(RanError::Plugin {
+                plugin: target_id.to_string(),
+                message: format!("executable not found: {}", spec.executable.display()),
+            });
+        }
+
+        let mut cmd = Command::new(&spec.executable);
+        cmd.args(&spec.args)
+            .current_dir(&spec.cwd)
+            .envs(&spec.env)
+            .stdin(Stdio::null());
+
+        if spec.quiet {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        } else {
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        }
+
+        let mut child = cmd.spawn()?;
+        let pid = child.id().unwrap_or(0);
+
+        if !spec.quiet {
+            if let Some(stdout) = child.stdout.take() {
+                let tag = target_id.to_string();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(stdout).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if !line.trim().is_empty() {
+                            log_line(&tag, Tone::Dim, line);
+                        }
+                    }
+                });
+            }
+            if let Some(stderr) = child.stderr.take() {
+                let tag = target_id.to_string();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if !line.trim().is_empty() {
+                            log_line(&tag, Tone::Dim, line);
+                        }
+                    }
+                });
+            }
+        }
+
+        let mut map = self.entries.lock().await;
+        map.insert(
+            target_id.to_string(),
+            ManagedEntry {
+                spec,
+                child: Some(child),
+                intentional_stop: false,
+            },
+        );
+        Ok(pid)
+    }
+
+    pub async fn is_running(&self, target_id: &str) -> bool {
+        let mut map = self.entries.lock().await;
+        let Some(entry) = map.get_mut(target_id) else {
+            return false;
+        };
+        let Some(child) = entry.child.as_mut() else {
+            return false;
+        };
+        matches!(child.try_wait(), Ok(None))
+    }
+
+    pub async fn relaunch_last(&self, target_id: &str) -> Result<Option<u32>> {
+        let spec = {
+            let map = self.entries.lock().await;
+            map.get(target_id).map(|e| e.spec.clone())
+        };
+        match spec {
+            Some(spec) => Ok(Some(self.launch(target_id, spec).await?)),
+            None => Ok(None),
+        }
+    }
+
+    pub async fn managed_ids(&self) -> Vec<String> {
+        let map = self.entries.lock().await;
+        map.keys().cloned().collect()
+    }
+
+    pub async fn stop(&self, target_id: &str) {
+        let child = {
+            let mut map = self.entries.lock().await;
+            let Some(entry) = map.get_mut(target_id) else {
+                return;
+            };
+            entry.intentional_stop = true;
+            entry.child.take()
+        };
+
+        if let Some(mut child) = child {
+            terminate_child(&mut child).await;
+        }
+    }
+
+    pub async fn stop_all(&self) {
+        let children: Vec<Child> = {
+            let mut map = self.entries.lock().await;
+            let mut list = Vec::new();
+            for entry in map.values_mut() {
+                entry.intentional_stop = true;
+                if let Some(child) = entry.child.take() {
+                    list.push(child);
+                }
+            }
+            list
+        };
+
+        for mut child in children {
+            terminate_child(&mut child).await;
+        }
+    }
+}
+
+async fn terminate_child(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+
+    if let Some(pid) = child.id() {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+    }
+
+    if timeout(Duration::from_millis(2500), child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+}

@@ -1,0 +1,72 @@
+version = 1
+
+[dev]
+debounce_ms = 250
+
+[targets.ghostty]
+uses = "command"
+watch = ["macos/DevKit/Scripts/build-ghostty.sh"]
+build = "bash macos/DevKit/Scripts/build-ghostty.sh"
+reload = "none"
+
+[targets.runtime]
+uses = "rust-hotswap"
+package = "nora-macos-bridge"
+binary_name = "nora-runtime-host"
+launcher = "packages/runtime/adapters/macos-bridge/launcher/nora_cli_launcher.c"
+staging_dir = "macos/.build/dev-runtime"
+watch = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "packages/runtime/**",
+  "packages/plugins/**",
+]
+hotkey = "r"
+
+[targets.macos]
+uses = "xcode-macos"
+depends_on = ["ghostty", "runtime"]
+cwd = "macos"
+scheme = "Nora"
+configuration = "UnsignedDebug"
+derived_data = "macos/.build/DerivedData"
+build_script = "bash DevKit/Scripts/workspace_build_debug.sh"
+watch = [
+  "macos/Nora/**",
+  "macos/Frameworks/**",
+  "macos/PluginSupport/**",
+  "macos/Nora.xcodeproj/project.pbxproj",
+  "packages/timeline/core/Sources/**",
+  "packages/timeline/core/Resources/**",
+  "packages/timeline/core/Package.swift",
+  "packages/timeline/appkit/Sources/**",
+  "packages/timeline/appkit/Resources/**",
+  "packages/timeline/appkit/Package.swift",
+  "packages/theme/Sources/**",
+  "packages/theme/Package.swift",
+  "packages/icones/Sources/**",
+  "packages/icones/Package.swift",
+  "packages/computer-use/Sources/**",
+  "packages/computer-use/Package.swift",
+]
+env = { NORA_DEV_RUNTIME_HOST = "${targets.runtime.artifact}" }
+build_env = { NORA_INCREMENTAL = "1", NORA_DEV_SKIP_RUST = "1", NORA_DEV_SKIP_CLI = "1", NORA_DEV_QUIET_XCODE = "1" }
+hotkey = "b"
+
+[targets.cli]
+uses = "swift-cli"
+depends_on = ["runtime"]
+package_path = "cli"
+product = "nora"
+configuration = "debug"
+staging_dir = "cli/.build/bin/debug"
+symlink_runtime = "${targets.runtime.artifact}"
+symlink_name = "nora-runtime-host"
+syntax_watch = "cli/Support/NoraSyntax/"
+watch = [
+  "cli/Package.swift",
+  "cli/Package.resolved",
+  "cli/Sources/**",
+  "cli/Support/**",
+]
+hotkey = "l"

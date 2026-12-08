@@ -1,0 +1,37 @@
+[workspace]
+members = [
+    "crates/ran-core",
+    "crates/ran-plugin-sdk",
+    "crates/ran-plugins",
+    "crates/ran-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.88"
+description = "Plugin-driven live dev orchestrator for native polyglot apps (Swift, Rust, CLI, and more)"
+repository = "https://github.com/elonehoo/ran"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[workspace.dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.5", features = ["derive"] }
+crossterm = "0.28"
+globset = "0.4"
+indexmap = { version = "2.9", features = ["serde"] }
+notify = "7"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.20"
+thiserror = "2.0"
+tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "process", "sync", "time", "signal", "io-util"] }
+toml = "0.8"
+
+ran-core = { path = "crates/ran-core" }
+ran-plugins = { path = "crates/ran-plugins" }

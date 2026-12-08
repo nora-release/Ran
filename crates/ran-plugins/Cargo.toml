@@ -1,0 +1,17 @@
+[package]
+name = "ran-plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Built-in plugins for ran: command, rust-hotswap, xcode-macos, swift-cli"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+ran-core.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
