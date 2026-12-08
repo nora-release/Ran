@@ -16,29 +16,53 @@ Native multi-language desktop repos don't have a `pnpm dev` equivalent. Every sa
 - **Fast incremental SwiftPM CLI builds (`swift-cli`)** — debug builds with inode-safe staging and shared runtime host symlinking (zero duplicate Cargo builds).
 - **Vite-style plugin system** — built-in Rust plugins (`command`, `rust-hotswap`, `xcode-macos`, `swift-cli`) plus language-agnostic **external plugins over stdio JSON-RPC** (`ran-plugin-sdk`, or write a plugin in Swift, TypeScript, Python, or Shell).
 
-## Quick Start
+## Quick Start (Project-Local Dependency — Recommended)
+
+Like Vite in `devDependencies`, `ran` is designed to be installed **with your project** rather than globally on every developer's machine. Add a small dev crate (e.g. `tools/dev` or `xtask`) in your Cargo workspace:
+
+```toml
+# tools/dev/Cargo.toml
+[package]
+name = "my-dev"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ran-dev = "0.1" # or git / path dependency
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+```
+
+```rust
+// tools/dev/src/main.rs
+use std::process::ExitCode;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    ran_dev::App::new()
+        // Optionally register project-local Rust plugins just like vite.config.ts:
+        // .plugin(MyCustomPlugin)
+        .run_cli()
+        .await
+}
+```
+
+Then run via `cargo run -p my-dev` (or wire `make dev` to it):
 
 ```bash
-# Install from source
-cargo install --path crates/ran-cli
-
-# Create a starter ran.toml
-ran init
-
 # Inspect resolved build waves
-ran graph
+cargo run -p my-dev -- graph
 
-# List built-in and configured plugins
-ran plugins
+# List registered and external plugins
+cargo run -p my-dev -- plugins
 
 # Start live dev mode
-ran
+cargo run -p my-dev
 
 # Run only a subset of targets (transitive dependencies included)
-ran --only cli
+cargo run -p my-dev -- --only cli
 
 # Run initial build once without watching
-ran --once --no-launch
+cargo run -p my-dev -- --once --no-launch
 ```
 
 ## Example `ran.toml`
