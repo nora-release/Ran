@@ -193,6 +193,7 @@ impl RanSession {
     }
 
     /// Runs the initial startup waves before entering watch mode.
+    /// Returns `false` if any wave fails or a termination signal arrives mid-build.
     pub async fn run_initial_build(&mut self) -> bool {
         let start = Instant::now();
         let active_list = self.graph.active_targets().join(" · ");
@@ -205,14 +206,17 @@ impl RanSession {
         ));
         print_blank();
 
-        if !self
-            .run_waves(
-                self.graph.startup_waves().to_vec(),
-                &PendingChanges::default(),
-                true,
-            )
-            .await
-        {
+        let waves = self.graph.startup_waves().to_vec();
+        let empty = PendingChanges::default();
+        let ok = tokio::select! {
+            ok = self.run_waves(waves, &empty, true) => ok,
+            sig = wait_for_shutdown_signal() => {
+                print_blank();
+                log_line("ran", Tone::Dim, format!("received {sig}, shutting down..."));
+                false
+            }
+        };
+        if !ok {
             return false;
         }
 
@@ -304,9 +308,9 @@ impl RanSession {
                         self.drain_queued_fs(&mut fs_rx, &mut pending, &mut debounce_deadline, debounce);
                     }
                 }
-                _ = tokio::signal::ctrl_c() => {
+                sig = wait_for_shutdown_signal() => {
                     print_blank();
-                    log_line("ran", Tone::Dim, "shutting down...");
+                    log_line("ran", Tone::Dim, format!("received {sig}, shutting down..."));
                     break;
                 }
             }
@@ -507,23 +511,32 @@ impl RanSession {
     }
 
     pub async fn shutdown(&self) {
-        for target in self.targets.values() {
-            let ctx = HookContext {
-                workspace_root: self.workspace_root.clone(),
-                target_id: target.id.clone(),
-                target: target.config.clone(),
-                sign_identity: self.sign_identity.clone(),
-                artifacts: self.artifacts.clone(),
-                launch_enabled: self.options.launch,
-                quiet_app: self.options.quiet_app,
-                verbose: self.options.verbose,
-                changed_files: Vec::new(),
-                change_flags: BTreeMap::new(),
-                supervisor: self.supervisor.clone(),
-            };
-            let _ = target.plugin.teardown(&ctx).await;
-        }
+        // Stop supervised host apps/daemons FIRST so they cannot auto-respawn helper
+        // subprocesses while downstream plugins run teardown.
         self.supervisor.stop_all().await;
+
+        // Run plugin teardown in reverse wave order (dependents before dependencies).
+        for wave in self.graph.startup_waves().iter().rev() {
+            for target_id in wave {
+                let Some(target) = self.targets.get(target_id) else {
+                    continue;
+                };
+                let ctx = HookContext {
+                    workspace_root: self.workspace_root.clone(),
+                    target_id: target.id.clone(),
+                    target: target.config.clone(),
+                    sign_identity: self.sign_identity.clone(),
+                    artifacts: self.artifacts.clone(),
+                    launch_enabled: self.options.launch,
+                    quiet_app: self.options.quiet_app,
+                    verbose: self.options.verbose,
+                    changed_files: Vec::new(),
+                    change_flags: BTreeMap::new(),
+                    supervisor: self.supervisor.clone(),
+                };
+                let _ = target.plugin.teardown(&ctx).await;
+            }
+        }
     }
 
     fn print_ready_footer(&self) {
@@ -565,5 +578,43 @@ impl RanSession {
             keys.join(&paint(Tone::Dim, "  ·  ")),
         ));
         print_blank();
+    }
+}
+
+async fn wait_for_shutdown_signal() -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let mut sighup = signal(SignalKind::hangup()).ok();
+
+        let term_fut = async {
+            match sigterm.as_mut() {
+                Some(s) => {
+                    s.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let hup_fut = async {
+            match sighup.as_mut() {
+                Some(s) => {
+                    s.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => "SIGINT",
+            _ = term_fut => "SIGTERM",
+            _ = hup_fut => "SIGHUP",
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        "SIGINT"
     }
 }

@@ -101,20 +101,29 @@ pub async fn run_shell_for_target(
 }
 
 /// Stops any running helper processes whose command line contains `match_prefix`,
-/// skipping any process matching `keep_substring`. Used by `rust-hotswap` to cycle
-/// old runtime helper generations without restarting the host desktop app.
+/// skipping any process matching `keep_substring`. Sends `SIGTERM` first; when
+/// `force_after_grace` is true, escalates any survivors to `SIGKILL` after a brief wait.
 pub fn stop_matching_processes(match_prefix: &str, keep_substring: Option<&str>) -> usize {
+    stop_matching_processes_inner(match_prefix, keep_substring, false)
+}
+
+/// Stops matching processes with `SIGTERM`, escalating survivors to `SIGKILL` after a short grace period.
+pub fn terminate_matching_processes(match_prefix: &str, keep_substring: Option<&str>) -> usize {
+    stop_matching_processes_inner(match_prefix, keep_substring, true)
+}
+
+fn find_matching_pids(match_prefix: &str, keep_substring: Option<&str>) -> Vec<u32> {
     let output = match std::process::Command::new("pgrep")
         .args(["-fl", match_prefix])
         .output()
     {
         Ok(out) if out.status.success() => out,
-        _ => return 0,
+        _ => return Vec::new(),
     };
 
     let current_pid = std::process::id();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut signaled = 0;
+    let mut pids = Vec::new();
 
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -132,12 +141,45 @@ pub fn stop_matching_processes(match_prefix: &str, keep_substring: Option<&str>)
         {
             continue;
         }
+        pids.push(pid);
+    }
+
+    pids
+}
+
+fn stop_matching_processes_inner(
+    match_prefix: &str,
+    keep_substring: Option<&str>,
+    force_after_grace: bool,
+) -> usize {
+    let pids = find_matching_pids(match_prefix, keep_substring);
+    if pids.is_empty() {
+        return 0;
+    }
+
+    let mut signaled = 0;
+    for pid in &pids {
         if std::process::Command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .status()
             .is_ok_and(|s| s.success())
         {
             signaled += 1;
+        }
+    }
+
+    if force_after_grace {
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let remaining = find_matching_pids(match_prefix, keep_substring);
+            if remaining.is_empty() {
+                return signaled;
+            }
+        }
+        for pid in find_matching_pids(match_prefix, keep_substring) {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
         }
     }
 
@@ -184,6 +226,7 @@ impl ProcessSupervisor {
         cmd.args(&spec.args)
             .current_dir(&spec.cwd)
             .envs(&spec.env)
+            .kill_on_drop(true)
             .stdin(Stdio::null());
 
         if spec.quiet {

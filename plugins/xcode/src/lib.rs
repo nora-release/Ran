@@ -3,7 +3,7 @@ use ran_core::options::{opt_bool, opt_str, resolve_cwd, resolve_env_map};
 use ran_core::{
     BuildOutcome, DevPlugin, HookContext, LaunchSpec, RanError, ReloadOutcome,
     ResolvedTargetContribution, Result, interpolate, run_command_for_target, run_shell_for_target,
-    stop_matching_processes,
+    stop_matching_processes, terminate_matching_processes,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -226,5 +226,12 @@ impl DevPlugin for XcodeMacosPlugin {
         Ok(ReloadOutcome {
             summary: Some(format!("running · pid {pid}")),
         })
+    }
+
+    async fn teardown(&self, ctx: &HookContext) -> Result<()> {
+        ctx.supervisor.stop(&ctx.target_id).await;
+        let exe = Self::executable_path(ctx);
+        let _ = terminate_matching_processes(&exe.to_string_lossy(), None);
+        Ok(())
     }
 }

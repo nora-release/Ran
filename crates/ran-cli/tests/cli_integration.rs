@@ -184,3 +184,62 @@ reload = "none"
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn sigterm_cleanly_stops_supervised_processes() {
+    let dir = tempdir().expect("tempdir");
+    let pid_file = dir.path().join("daemon.pid");
+    let config_path = dir.path().join("ran.toml");
+    fs::write(
+        &config_path,
+        format!(
+            r#"version = 1
+
+[targets.svc]
+uses = "command"
+run = "echo $$ > '{}' && exec sleep 60"
+reload = "restart"
+"#,
+            pid_file.display()
+        ),
+    )
+    .expect("write ran.toml");
+
+    let mut child = Command::new(ran_bin())
+        .args(["--config"])
+        .arg(&config_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn ran");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut daemon_pid: Option<u32> = None;
+    while std::time::Instant::now() < deadline {
+        if let Ok(raw) = fs::read_to_string(&pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+        {
+            daemon_pid = Some(pid);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let daemon_pid = daemon_pid.expect("daemon should have started and written its pid");
+
+    // Send SIGTERM to ran and confirm it exits and cleans up the daemon process.
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let _ = child.wait();
+
+    let alive = Command::new("kill")
+        .args(["-0", &daemon_pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(
+        !alive,
+        "supervised daemon pid {daemon_pid} should have been terminated on ran exit"
+    );
+}

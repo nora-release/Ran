@@ -176,10 +176,22 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         std::fs::write(&target_file, "// v2\n").unwrap();
 
-        let received = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await;
-        assert_eq!(
-            received.ok().flatten().as_deref(),
-            Some("packages/runtime/agent/src/lib.rs")
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut saw_lib = false;
+        while tokio::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(remaining, rx.recv()).await {
+                Ok(Some(path)) if path == "packages/runtime/agent/src/lib.rs" => {
+                    saw_lib = true;
+                    break;
+                }
+                Ok(Some(_)) => continue,
+                _ => break,
+            }
+        }
+        assert!(
+            saw_lib,
+            "expected event for packages/runtime/agent/src/lib.rs"
         );
     }
 }

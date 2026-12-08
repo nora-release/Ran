@@ -3,6 +3,7 @@ use ran_core::options::{opt_str, opt_usize, resolve_env_map};
 use ran_core::{
     BuildOutcome, DevPlugin, HookContext, RanError, ReloadOutcome, ResolvedTargetContribution,
     Result, interpolate, run_command_for_target, run_shell_for_target, stop_matching_processes,
+    terminate_matching_processes,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -331,7 +332,7 @@ impl DevPlugin for RustHotswapPlugin {
 
     async fn teardown(&self, ctx: &HookContext) -> Result<()> {
         let match_prefix = format!("{}/gen-", Self::staging_root(ctx).display());
-        let _ = stop_matching_processes(&match_prefix, None);
+        let _ = terminate_matching_processes(&match_prefix, None);
         Ok(())
     }
 }
