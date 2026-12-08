@@ -312,7 +312,38 @@ impl ProcessSupervisor {
                 intentional_stop: false,
             },
         );
+        drop(map);
+        self.watch_exit(target_id, pid);
         Ok(pid)
+    }
+
+    /// Says so when a launched process ends without ran stopping it (quit, crashed, or killed by
+    /// another build), so the panel never shows a dead app as running.
+    fn watch_exit(&self, target_id: &str, pid: u32) {
+        let entries = Arc::clone(&self.entries);
+        let tag = target_id.to_string();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let mut map = entries.lock().await;
+                let Some(entry) = map.get_mut(&tag) else {
+                    return;
+                };
+                let Some(child) = entry.child.as_mut() else {
+                    return;
+                };
+                if child.id() != Some(pid) || entry.intentional_stop {
+                    return;
+                }
+                let Ok(Some(status)) = child.try_wait() else {
+                    continue;
+                };
+                entry.child = None;
+                drop(map);
+                log_line(&tag, Tone::Yellow, exit_message(pid, status));
+                return;
+            }
+        });
     }
 
     pub async fn is_running(&self, target_id: &str) -> bool {
@@ -414,5 +445,47 @@ mod log_filter_tests {
         assert!(!shows_line("   ", &ignore));
         assert!(shows_line("Nora: plugin host failed to start", &ignore));
         assert!(shows_line("anything", &[]));
+    }
+}
+
+fn exit_message(pid: u32, status: std::process::ExitStatus) -> String {
+    let how = match status.code() {
+        Some(code) => format!("exited with code {code}"),
+        None => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                status.signal().map_or_else(
+                    || "exited".to_string(),
+                    |signal| format!("was stopped by signal {signal}"),
+                )
+            }
+            #[cfg(not(unix))]
+            {
+                "exited".to_string()
+            }
+        }
+    };
+    format!("pid {pid} {how} · press o to reopen or b to rebuild")
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_process_that_ends_by_itself_is_no_longer_running() {
+        let supervisor = ProcessSupervisor::new();
+        let spec = LaunchSpec {
+            executable: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "exit 3".into()],
+            cwd: std::env::temp_dir(),
+            env: BTreeMap::new(),
+            quiet: true,
+        };
+        supervisor.launch("app", spec).await.expect("launched");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!supervisor.is_running("app").await);
+        assert_eq!(supervisor.managed_ids().await, ["app"]);
     }
 }
