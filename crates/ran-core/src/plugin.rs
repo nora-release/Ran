@@ -35,12 +35,21 @@ pub struct ResolvedTargetContribution {
 }
 
 /// Optional plugin-defined change classification for a matched file.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangeHint {
     #[serde(default = "default_true")]
     pub matched: bool,
     #[serde(default)]
     pub flags: BTreeMap<String, String>,
+}
+
+impl Default for ChangeHint {
+    fn default() -> Self {
+        Self {
+            matched: true,
+            flags: BTreeMap::new(),
+        }
+    }
 }
 
 fn default_true() -> bool {

@@ -159,4 +159,27 @@ mod tests {
             ("packages".to_string(), true)
         );
     }
+
+    #[tokio::test]
+    async fn watches_recursive_subdir_alongside_non_recursive_workspace_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+        let src_dir = root.join("packages/runtime/agent/src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let target_file = src_dir.join("lib.rs");
+        std::fs::write(&target_file, "// v1\n").unwrap();
+
+        let patterns = vec!["Cargo.toml".to_string(), "packages/runtime/**".to_string()];
+        let (_watcher, mut rx) = WorkspaceWatcher::start(root.clone(), &patterns).unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        std::fs::write(&target_file, "// v2\n").unwrap();
+
+        let received = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await;
+        assert_eq!(
+            received.ok().flatten().as_deref(),
+            Some("packages/runtime/agent/src/lib.rs")
+        );
+    }
 }

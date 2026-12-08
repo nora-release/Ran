@@ -110,3 +110,77 @@ reload = "none"
     let received = fs::read_to_string(&marker).expect("read marker");
     assert_eq!(received, "/virtual/built.dylib");
 }
+
+#[test]
+fn watch_loop_triggers_rebuild_on_file_save() {
+    let dir = tempdir().expect("tempdir");
+    let src_dir = dir.path().join("packages/runtime/src");
+    fs::create_dir_all(&src_dir).expect("mkdir");
+    let src_file = src_dir.join("lib.rs");
+    fs::write(&src_file, "// v1\n").expect("write lib.rs");
+    fs::write(dir.path().join("Cargo.toml"), "[workspace]\n").expect("write Cargo.toml");
+
+    let counter = dir.path().join("count.txt");
+    let config_path = dir.path().join("ran.toml");
+    fs::write(
+        &config_path,
+        format!(
+            r#"version = 1
+
+[dev]
+debounce_ms = 100
+
+[targets.runtime]
+uses = "command"
+watch = ["Cargo.toml", "packages/runtime/**"]
+build = "printf 'x' >> '{}'"
+reload = "none"
+"#,
+            counter.display()
+        ),
+    )
+    .expect("write ran.toml");
+
+    let mut child = Command::new(ran_bin())
+        .args(["--no-launch", "--config"])
+        .arg(&config_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn ran");
+
+    // Wait for initial build ('x')
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if !fs::read_to_string(&counter).unwrap_or_default().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(
+        fs::read_to_string(&counter).unwrap_or_default(),
+        "x",
+        "initial build should have run"
+    );
+
+    // Wait briefly for watcher to settle, then modify file
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    fs::write(&src_file, "// v2\n").expect("modify lib.rs");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if fs::read_to_string(&counter).unwrap_or_default().len() >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let _ = child.kill();
+    let out = child.wait_with_output().expect("wait child");
+    assert!(
+        fs::read_to_string(&counter).unwrap_or_default().len() >= 2,
+        "expected rebuild on file save!\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
