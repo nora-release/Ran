@@ -122,6 +122,7 @@ impl RanSession {
             );
         }
 
+        crate::process::set_shell(config.dev.shell.clone());
         let graph = TargetGraph::build(&config, options.only.as_deref())?;
         let global_ignore = PathMatcher::compile(&config.dev.ignore)?;
         let sign_identity = resolve_debug_sign_identity();
@@ -672,7 +673,24 @@ async fn wait_for_shutdown_signal() -> &'static str {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
+        async fn wait<S>(signal: std::io::Result<S>, recv: impl AsyncFnOnce(S)) {
+            match signal {
+                Ok(signal) => recv(signal).await,
+                Err(_) => std::future::pending::<()>().await,
+            }
+        }
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => "Ctrl+C",
+            _ = wait(ctrl_break(), async |mut s| { s.recv().await; }) => "Ctrl+Break",
+            _ = wait(ctrl_close(), async |mut s| { s.recv().await; }) => "console close",
+            _ = wait(ctrl_shutdown(), async |mut s| { s.recv().await; }) => "system shutdown",
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = tokio::signal::ctrl_c().await;
         "SIGINT"

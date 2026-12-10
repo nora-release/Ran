@@ -27,6 +27,8 @@ curl -fsSL https://github.com/nora-release/Ran/releases/latest/download/install.
 
 It installs to `~/.local/bin` (set `RAN_INSTALL_DIR` to change it, `RAN_VERSION=v0.2.0` to pin a release) and checks the download against the release's `SHA256SUMS`. Then describe your services in `ran.toml` and run `ran`, or wire `make dev` to it.
 
+On Windows (x64), download `ran-<version>-x86_64-pc-windows-msvc.zip` from the [latest release](https://github.com/nora-release/Ran/releases/latest), check it against `SHA256SUMS`, and put `ran.exe` on your `PATH`.
+
 The standalone binary bundles the built-in `command` plugin and the external JSON-RPC plugin host. Rust plugins such as `ran-plugin-rust`, `ran-plugin-xcode` and `ran-plugin-swift` are compiled in, so they need the project-local setup below.
 
 ## Quick Start (Project-Local Dependency — Rust Plugins)
@@ -141,6 +143,17 @@ Each probe sets exactly one of:
 - `log`: text that appears in the target's output
 
 `timeout_ms` (default 60000) bounds the wait and `interval_ms` (default 250) spaces the attempts. When the probe times out, or the process exits before it passes, the target fails and its dependents are not started. A restart from a hotkey or a watched change runs the probe again.
+
+### Shell and Platforms
+
+`build` and `run` scripts run in `/bin/sh -c` on macOS and Linux and in `cmd /D /S /C` on Windows. Scripts are passed to `cmd` exactly as written, quotes included. To use another shell, set it once for the whole config: the program and its arguments, with the script appended last.
+
+```toml
+[dev]
+shell = ["pwsh", "-NoProfile", "-Command"]   # or ["bash", "-c"]
+```
+
+Each command runs in a process group of its own on Unix, or a Job Object on Windows. Stopping a target, restarting it from its hotkey, or quitting ran (Ctrl+C, closing the terminal, `SIGTERM`/`SIGHUP`) stops everything the command started, not just the shell in front of it. On Windows, the Job Object also takes the processes down if ran itself is killed.
 
 ## Writing an External Plugin (Any Language)
 

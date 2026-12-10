@@ -7,6 +7,7 @@ pub mod log;
 pub mod options;
 pub mod plugin;
 pub mod process;
+mod process_group;
 pub mod ready;
 pub mod runner;
 pub mod signing;
@@ -29,8 +30,9 @@ pub use plugin::{
     ResolvedTargetContribution,
 };
 pub use process::{
-    LaunchSpec, ProcessSupervisor, matching_processes, process_alive, run_command_for_target,
-    run_shell_for_target, signal_process, stop_matching_processes, terminate_matching_processes,
+    LaunchSpec, ProcessSupervisor, default_shell, matching_processes, process_alive,
+    run_command_for_target, run_shell_for_target, set_shell, shell, shell_command, signal_process,
+    stop_matching_processes, terminate_matching_processes,
 };
 pub use runner::{ControlCommand, RanSession, SessionOptions};
 pub use signing::resolve_debug_sign_identity;

@@ -1,5 +1,6 @@
 use crate::error::{RanError, Result};
 use crate::log::{Tone, log_line, log_output_block, print_raw_line};
+use crate::process_group::ProcessGroup;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -8,6 +9,70 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, watch};
 use tokio::time::Duration;
+
+/// The shell ran runs `build` and `run` scripts with, when `[dev] shell` is set.
+static SHELL: std::sync::RwLock<Option<Vec<String>>> = std::sync::RwLock::new(None);
+
+/// The platform's shell: `/bin/sh -c` on Unix, `cmd /D /S /C` on Windows.
+pub fn default_shell() -> Vec<String> {
+    let shell: &[&str] = if cfg!(windows) {
+        &["cmd", "/D", "/S", "/C"]
+    } else {
+        &["/bin/sh", "-c"]
+    };
+    shell.iter().map(|part| part.to_string()).collect()
+}
+
+/// Sets the shell for scripts (program, then arguments; the script follows them), or
+/// goes back to [`default_shell`] with `None`.
+pub fn set_shell(shell: Option<Vec<String>>) {
+    *SHELL
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = shell.filter(|parts| !parts.is_empty());
+}
+
+/// The shell scripts run with: `[dev] shell` when set, else [`default_shell`].
+pub fn shell() -> Vec<String> {
+    SHELL
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_else(default_shell)
+}
+
+/// The program and arguments that run `script` in the [`shell`].
+pub fn shell_command(script: &str) -> (PathBuf, Vec<String>) {
+    let mut parts = shell();
+    let program = PathBuf::from(parts.remove(0));
+    parts.push(script.to_string());
+    (program, parts)
+}
+
+/// Adds `args` to `cmd`. `cmd.exe` does not parse its command line the way other programs
+/// do, so a script after `/C` goes to it as written (`/S` and one pair of quotes around
+/// it) instead of quoted by the usual Windows rules, which would garble the script's
+/// own quotes.
+fn add_args(cmd: &mut Command, program: &Path, args: &[String]) {
+    #[cfg(windows)]
+    if program
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("cmd"))
+        && let Some(at) = args
+            .iter()
+            .position(|arg| arg.eq_ignore_ascii_case("/C") || arg.eq_ignore_ascii_case("/K"))
+        && at + 1 < args.len()
+    {
+        let mut switches = args[..at].to_vec();
+        if !switches.iter().any(|arg| arg.eq_ignore_ascii_case("/S")) {
+            switches.push("/S".to_string());
+        }
+        cmd.args(&switches).arg(&args[at]);
+        cmd.raw_arg(format!("\"{}\"", args[at + 1..].join(" ")));
+        return;
+    }
+    let _ = program;
+    cmd.args(args);
+}
 
 /// Runs a build/helper command.
 ///
@@ -23,18 +88,18 @@ pub async fn run_command_for_target(
     verbose: bool,
 ) -> Result<i32> {
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .current_dir(cwd)
+    add_args(&mut cmd, Path::new(program), args);
+    cmd.current_dir(cwd)
         .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    in_own_group(&mut cmd);
+    ProcessGroup::prepare(&mut cmd);
 
     let mut child = cmd.spawn()?;
     // If ran stops waiting (a shutdown signal arrives mid-build), the build and
     // everything it started stop too instead of running on unattended.
-    let mut abandoned = StopGroupOnDrop(child.id());
+    let mut abandoned = StopGroupOnDrop(ProcessGroup::of(&child));
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
@@ -69,7 +134,7 @@ pub async fn run_command_for_target(
     });
 
     let status = child.wait().await?;
-    abandoned.0 = None;
+    abandoned.release();
     let _ = out_task.await;
     let _ = err_task.await;
 
@@ -86,7 +151,7 @@ pub async fn run_command_for_target(
     Ok(code)
 }
 
-/// Runs a shell script via `/bin/sh -c` with clean capture-on-success / dump-on-error behavior.
+/// Runs a shell script in the [`shell`] with clean capture-on-success / dump-on-error behavior.
 pub async fn run_shell_for_target(
     target_id: &str,
     script: &str,
@@ -94,10 +159,11 @@ pub async fn run_shell_for_target(
     env: &BTreeMap<String, String>,
     verbose: bool,
 ) -> Result<i32> {
+    let (program, args) = shell_command(script);
     run_command_for_target(
         target_id,
-        "/bin/sh",
-        &["-c".to_string(), script.to_string()],
+        &program.to_string_lossy(),
+        &args,
         cwd,
         env,
         verbose,
@@ -243,7 +309,7 @@ struct ManagedEntry {
     child: Option<Child>,
     /// The launched process's group, which outlives the process itself when the process
     /// exits on its own but leaves children behind.
-    group: Option<u32>,
+    group: Option<ProcessGroup>,
     /// Turns true once this launch's output contains the target's `ready.log` text.
     log_ready: Option<watch::Receiver<bool>>,
     intentional_stop: bool,
@@ -310,7 +376,9 @@ impl ProcessSupervisor {
     pub async fn launch(&self, target_id: &str, spec: LaunchSpec) -> Result<u32> {
         self.stop(target_id).await;
 
-        if !spec.executable.exists() {
+        // A bare name (`cmd`, `pwsh`, `node`) is looked up on PATH when spawned.
+        let has_dir = spec.executable.components().count() > 1;
+        if has_dir && !spec.executable.exists() {
             return Err(RanError::Plugin {
                 plugin: target_id.to_string(),
                 message: format!("executable not found: {}", spec.executable.display()),
@@ -318,12 +386,12 @@ impl ProcessSupervisor {
         }
 
         let mut cmd = Command::new(&spec.executable);
-        cmd.args(&spec.args)
-            .current_dir(&spec.cwd)
+        add_args(&mut cmd, &spec.executable, &spec.args);
+        cmd.current_dir(&spec.cwd)
             .envs(&spec.env)
             .kill_on_drop(true)
             .stdin(Stdio::null());
-        in_own_group(&mut cmd);
+        ProcessGroup::prepare(&mut cmd);
 
         // A quiet process's output is still read when its readiness shows up in it.
         let watches_log = self.ready_log.contains_key(target_id);
@@ -335,6 +403,7 @@ impl ProcessSupervisor {
 
         let mut child = cmd.spawn()?;
         let pid = child.id().unwrap_or(0);
+        let group = ProcessGroup::of(&child);
 
         let (log_ready, ready_sender) = if watches_log {
             let (sender, receiver) = watch::channel(false);
@@ -355,19 +424,19 @@ impl ProcessSupervisor {
             ManagedEntry {
                 spec,
                 child: Some(child),
-                group: (pid > 1).then_some(pid),
+                group: group.clone(),
                 log_ready,
                 intentional_stop: false,
             },
         );
         drop(map);
-        self.watch_exit(target_id, pid);
+        self.watch_exit(target_id, pid, group);
         Ok(pid)
     }
 
     /// Says so when a launched process ends without ran stopping it (quit, crashed, or killed by
     /// another build), so the panel never shows a dead app as running.
-    fn watch_exit(&self, target_id: &str, pid: u32) {
+    fn watch_exit(&self, target_id: &str, pid: u32, group: Option<ProcessGroup>) {
         let entries = Arc::clone(&self.entries);
         let tag = target_id.to_string();
         tokio::spawn(async move {
@@ -389,7 +458,9 @@ impl ProcessSupervisor {
                 entry.child = None;
                 drop(map);
                 log_line(&tag, Tone::Yellow, exit_message(pid, status));
-                forget_group_once_empty(&entries, &tag, pid).await;
+                if let Some(group) = group {
+                    forget_group_once_empty(&entries, &tag, group).await;
+                }
                 return;
             }
         });
@@ -453,7 +524,7 @@ impl ProcessSupervisor {
     }
 
     pub async fn stop_all(&self) {
-        let running: Vec<(Option<Child>, Option<u32>)> = {
+        let running: Vec<(Option<Child>, Option<ProcessGroup>)> = {
             let mut map = self.entries.lock().await;
             map.values_mut()
                 .map(|entry| {
@@ -475,19 +546,16 @@ impl ProcessSupervisor {
 async fn forget_group_once_empty(
     entries: &Mutex<BTreeMap<String, ManagedEntry>>,
     target_id: &str,
-    group: u32,
+    group: ProcessGroup,
 ) {
     loop {
-        #[cfg(unix)]
-        let empty = !group_alive(group);
-        #[cfg(not(unix))]
-        let empty = true;
+        let empty = !group.is_alive();
         {
             let mut map = entries.lock().await;
             let Some(entry) = map.get_mut(target_id) else {
                 return;
             };
-            if entry.group != Some(group) {
+            if entry.group.as_ref() != Some(&group) {
                 return;
             }
             if empty {
@@ -499,96 +567,46 @@ async fn forget_group_once_empty(
     }
 }
 
-/// How long a stopped process gets to exit after `SIGTERM` before it is killed.
-const STOP_GRACE: Duration = Duration::from_millis(2500);
+/// Stops a process group when dropped while armed: disarm with [`release`](Self::release).
+struct StopGroupOnDrop(Option<ProcessGroup>);
 
-/// Starts the command in a process group of its own, so ran can stop everything it
-/// starts (`pnpm dev` → `vite`, `mvn spring-boot:run` → the forked JVM) and not
-/// just the shell in front of it.
-fn in_own_group(cmd: &mut Command) {
-    #[cfg(unix)]
-    cmd.process_group(0);
-    #[cfg(not(unix))]
-    let _ = cmd;
-}
-
-/// Sends `signal` to every process in the group led by `group`.
-#[cfg(unix)]
-fn signal_group(group: u32, signal: libc::c_int) -> bool {
-    let Ok(group) = libc::pid_t::try_from(group) else {
-        return false;
-    };
-    // Group 0 or 1 would mean ran's own group or every process: never signal those.
-    if group <= 1 {
-        return false;
+impl StopGroupOnDrop {
+    /// The command finished: leave what it left running alone.
+    fn release(&mut self) {
+        if let Some(group) = self.0.take() {
+            group.release();
+        }
     }
-    // SAFETY: kill(2) takes plain integers and touches no memory; a negative pid
-    // addresses the process group, which was checked above not to be 0 or -1.
-    unsafe { libc::kill(-group, signal) == 0 }
 }
-
-/// Whether any process is left in the group led by `group`.
-#[cfg(unix)]
-fn group_alive(group: u32) -> bool {
-    signal_group(group, 0)
-}
-
-/// Stops a process group when dropped while armed (`Some(group)`): disarm by setting `None`.
-struct StopGroupOnDrop(Option<u32>);
 
 impl Drop for StopGroupOnDrop {
     fn drop(&mut self) {
-        #[cfg(unix)]
         if let Some(group) = self.0.take() {
-            if !signal_group(group, libc::SIGTERM) {
-                return;
-            }
-            let deadline = std::time::Instant::now() + STOP_GRACE;
-            while group_alive(group) && std::time::Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            signal_group(group, libc::SIGKILL);
+            group.stop_blocking();
         }
     }
 }
 
-/// Stops a supervised process and everything in its process group: `SIGTERM` first,
-/// then `SIGKILL` for whatever is still there after the grace period.
-async fn terminate(mut child: Option<Child>, group: Option<u32>) {
-    let deadline = tokio::time::Instant::now() + STOP_GRACE;
-
-    #[cfg(unix)]
+/// Stops a supervised process and everything in its group: asked first, then killed
+/// after the grace period.
+async fn terminate(mut child: Option<Child>, group: Option<ProcessGroup>) {
     if let Some(group) = group {
-        signal_group(group, libc::SIGTERM);
-        if let Some(child) = child.as_mut() {
-            let _ = tokio::time::timeout_at(deadline, child.wait()).await;
-        }
-        while group_alive(group) && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        signal_group(group, libc::SIGKILL);
+        group.stop(child.as_mut()).await;
+        return;
     }
-    #[cfg(not(unix))]
-    let _ = group;
-
     let Some(child) = child.as_mut() else {
         return;
     };
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
+    #[cfg(unix)]
     if let Some(pid) = child.id() {
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .status();
+        signal_process(pid, "TERM");
+        let _ = tokio::time::timeout(crate::process_group::STOP_GRACE, child.wait()).await;
     }
-    if tokio::time::timeout_at(deadline, child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
 }
 
 #[cfg(test)]
@@ -640,9 +658,10 @@ mod exit_tests {
     #[tokio::test]
     async fn a_process_that_ends_by_itself_is_no_longer_running() {
         let supervisor = ProcessSupervisor::new();
+        let (executable, args) = shell_command("exit 3");
         let spec = LaunchSpec {
-            executable: PathBuf::from("/bin/sh"),
-            args: vec!["-c".into(), "exit 3".into()],
+            executable,
+            args,
             cwd: std::env::temp_dir(),
             env: BTreeMap::new(),
             quiet: true,
@@ -778,5 +797,113 @@ mod process_group_tests {
             !alive(sleep_pid),
             "abandoned build left {sleep_pid} running"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cmd_scripts_keep_their_quotes_and_operators() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = r#"echo "a b" & echo fifty > "out file.txt" && echo second>> "out file.txt""#;
+        let code = run_shell_for_target("t", script, dir.path(), &BTreeMap::new(), false)
+            .await
+            .expect("ran");
+        assert_eq!(code, 0);
+        let out = std::fs::read_to_string(dir.path().join("out file.txt")).expect("out file");
+        assert_eq!(
+            out.lines().map(str::trim).collect::<Vec<_>>(),
+            ["fifty", "second"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_configured_shell_runs_scripts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (program, mut args) = (
+            "powershell",
+            vec!["-NoProfile".to_string(), "-Command".to_string()],
+        );
+        args.push("Set-Content -Path 'ps.txt' -Value ('p' + 's')".to_string());
+        let code = run_command_for_target("t", program, &args, dir.path(), &BTreeMap::new(), false)
+            .await
+            .expect("ran");
+        assert_eq!(code, 0);
+        let out = std::fs::read_to_string(dir.path().join("ps.txt")).expect("ps.txt");
+        assert_eq!(out.trim(), "ps");
+    }
+
+    /// `cmd` running `ping` for a minute: two processes in one group.
+    fn long_running() -> LaunchSpec {
+        let (executable, args) = shell_command("ping -n 60 127.0.0.1 > nul");
+        LaunchSpec {
+            executable,
+            args,
+            cwd: std::env::temp_dir(),
+            env: BTreeMap::new(),
+            quiet: true,
+        }
+    }
+
+    async fn group_of(supervisor: &ProcessSupervisor, target: &str) -> ProcessGroup {
+        let map = supervisor.entries.lock().await;
+        map.get(target)
+            .and_then(|entry| entry.group.clone())
+            .expect("a job for the target")
+    }
+
+    #[tokio::test]
+    async fn stopping_a_target_stops_the_processes_its_shell_started() {
+        let supervisor = ProcessSupervisor::new();
+        supervisor
+            .launch("svc", long_running())
+            .await
+            .expect("launched");
+        let group = group_of(&supervisor, "svc").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(group.is_alive());
+
+        supervisor.stop("svc").await;
+        assert!(!group.is_alive(), "ping outlived the stop");
+    }
+
+    #[tokio::test]
+    async fn relaunching_a_target_replaces_its_processes() {
+        let supervisor = ProcessSupervisor::new();
+        supervisor
+            .launch("svc", long_running())
+            .await
+            .expect("launched");
+        let first = group_of(&supervisor, "svc").await;
+        supervisor
+            .launch("svc", long_running())
+            .await
+            .expect("relaunched");
+        let second = group_of(&supervisor, "svc").await;
+        assert!(!first.is_alive());
+        assert!(second.is_alive());
+        supervisor.stop_all().await;
+        assert!(!second.is_alive());
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_build_stops_with_its_children() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env = BTreeMap::new();
+        let build = run_shell_for_target(
+            "build",
+            "echo started> started.txt & ping -n 60 127.0.0.1 > nul",
+            dir.path(),
+            &env,
+            false,
+        );
+        let finished = tokio::time::timeout(Duration::from_millis(1500), build).await;
+        assert!(finished.is_err(), "the build should still be running");
+        assert!(dir.path().join("started.txt").exists());
+        // The temp dir can only be removed once nothing runs in it any more.
+        dir.close()
+            .expect("no process left in the build's directory");
     }
 }

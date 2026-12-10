@@ -28,6 +28,11 @@ pub struct DevSettings {
     pub debounce_ms: u64,
     #[serde(default = "default_ignores")]
     pub ignore: Vec<String>,
+    /// The shell `build` and `run` scripts run in: a program and its arguments, the
+    /// script appended last. Defaults to `/bin/sh -c` on Unix and `cmd /D /S /C` on
+    /// Windows; e.g. `["pwsh", "-NoProfile", "-Command"]` or `["bash", "-c"]`.
+    #[serde(default)]
+    pub shell: Option<Vec<String>>,
 }
 
 impl Default for DevSettings {
@@ -35,6 +40,7 @@ impl Default for DevSettings {
         Self {
             debounce_ms: default_debounce_ms(),
             ignore: default_ignores(),
+            shell: None,
         }
     }
 }
@@ -217,7 +223,7 @@ impl RanConfig {
     pub fn parse(content: &str, path: &Path) -> Result<Self> {
         let config: Self = toml::from_str(content).map_err(|source| RanError::ConfigParse {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         })?;
         config.validate()?;
         Ok(config)
@@ -233,6 +239,16 @@ impl RanConfig {
         if self.targets.is_empty() {
             return Err(RanError::InvalidConfig(
                 "ran.toml must define at least one target under [targets.<id>]".to_string(),
+            ));
+        }
+        if self
+            .dev
+            .shell
+            .as_ref()
+            .is_some_and(|shell| shell.is_empty())
+        {
+            return Err(RanError::InvalidConfig(
+                "[dev] shell needs at least a program, e.g. [\"bash\", \"-c\"]".to_string(),
             ));
         }
         for (id, target) in &self.targets {
