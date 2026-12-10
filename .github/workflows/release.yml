@@ -1,6 +1,7 @@
 name: Release
 
-# Push a tag such as v0.0.1 (matching the workspace version) to publish:
+# Run `bumpr patch --push` (see bumpr.toml) to bump the version and push a
+# v<version> tag. The tag must match the workspace version. It publishes:
 # - prebuilt `ran` binaries to GitHub Releases,
 # - the `ran-dev` wheels to PyPI (`uv add --dev ran-dev`),
 # - the workspace crates to crates.io (`cargo install ran-dev`).
@@ -209,7 +210,25 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
-      # Publishes the workspace crates in dependency order (ran-core first).
-      - run: cargo publish --workspace --locked
+      # Publishes the workspace crates in dependency order (ran-core first),
+      # skipping any whose version is already on crates.io, so a rerun or a
+      # release whose crates were published by hand still succeeds.
+      - name: Publish crates
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[0].version')
+          crates=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[].name')
+          exclude=()
+          for crate in $crates; do
+            if curl -sf -A "ran-release (https://github.com/nora-release/Ran)" \
+                "https://crates.io/api/v1/crates/$crate/$version" >/dev/null; then
+              echo "$crate $version is already on crates.io, skipping"
+              exclude+=(--exclude "$crate")
+            fi
+          done
+          if [ "${#exclude[@]}" -eq "$((2 * $(wc -w <<<"$crates")))" ]; then
+            echo "every crate is already published"
+            exit 0
+          fi
+          cargo publish --workspace --locked "${exclude[@]}"

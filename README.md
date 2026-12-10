@@ -193,6 +193,17 @@ watch = ["macos/App/**"]
 
 `ran` invokes your plugin with one JSON request line (`hook`: `resolve_config`, `before_build`, `build`, `reload`, `teardown`) on `stdin` and reads one JSON response line (`{ "ok": true, "payload": ... }`) from `stdout`.
 
+## Releasing
+
+Versions are bumped with [bumpr](https://github.com/elonehoo/bumpr) (`cargo install --git https://github.com/elonehoo/bumpr --locked`):
+
+```bash
+bumpr patch --dry-run       # preview: Cargo.toml, Cargo.lock and the README versions
+bumpr patch --push          # or minor / major: commit, tag v<version>, push
+```
+
+The pushed tag triggers `.github/workflows/release.yml`, which builds the binaries and publishes them to GitHub Releases, PyPI (`ran-dev`) and crates.io.
+
 ## License
 
 MIT
