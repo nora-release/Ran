@@ -1,7 +1,8 @@
-# Release: `make release` bumps the patch version (or `make release VERSION=minor`,
-# `VERSION=0.1.0`), commits, tags v<version> and pushes; the tag triggers
-# .github/workflows/release.yml (GitHub Releases, PyPI and crates.io).
-VERSION ?= patch
+# Release: `make release` asks which version to release (or skip the question with
+# `make release VERSION=patch`, `minor`, `major` or an exact `0.1.0`), then commits,
+# tags v<version> and pushes; the tag triggers .github/workflows/release.yml
+# (GitHub Releases, PyPI and crates.io).
+VERSION ?=
 
 release: check
 	@test "$$(git rev-parse --abbrev-ref HEAD)" = main || { echo "release from main"; exit 1; }
