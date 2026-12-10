@@ -17,7 +17,7 @@ pub enum RanError {
     ConfigParse {
         path: PathBuf,
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     #[error("invalid config: {0}")]
@@ -39,7 +39,7 @@ pub enum RanError {
     InvalidGlob {
         pattern: String,
         #[source]
-        source: globset::Error,
+        source: Box<globset::Error>,
     },
 
     #[error("plugin '{plugin}' failed: {message}")]

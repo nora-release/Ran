@@ -49,6 +49,7 @@ fn graph_subcommand_resolves_nora_example_waves() {
     assert!(stdout.contains("wave 2: macos (xcode-macos), cli (swift-cli)"));
 }
 
+#[cfg(unix)]
 #[test]
 fn executes_external_json_rpc_plugin_and_propagates_artifacts() {
     let dir = tempdir().expect("tempdir");
@@ -111,6 +112,7 @@ reload = "none"
     assert_eq!(received, "/virtual/built.dylib");
 }
 
+#[cfg(unix)]
 #[test]
 fn watch_loop_triggers_rebuild_on_file_save() {
     let dir = tempdir().expect("tempdir");
@@ -368,4 +370,36 @@ reload = "none"
             .status();
     }
     assert!(!still_alive, "build pid {build_pid} outlived ran");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_build_and_run_scripts_use_cmd() {
+    let dir = tempdir().expect("tempdir");
+    let config_path = dir.path().join("ran.toml");
+    fs::write(
+        &config_path,
+        r#"version = 1
+
+[targets.web]
+uses = "command"
+build = 'echo "built ok"> built.txt'
+run = 'echo running> ran.txt'
+"#,
+    )
+    .expect("write ran.toml");
+
+    let output = Command::new(ran_bin())
+        .args(["--once", "--config"])
+        .arg(&config_path)
+        .output()
+        .expect("run ran --once");
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let built = fs::read_to_string(dir.path().join("built.txt")).expect("built.txt");
+    assert_eq!(built.trim(), "\"built ok\"");
 }

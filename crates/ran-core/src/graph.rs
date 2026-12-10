@@ -166,13 +166,13 @@ impl PathMatcher {
             let pattern = normalize_glob(raw);
             let glob = Glob::new(&pattern).map_err(|source| RanError::InvalidGlob {
                 pattern: raw.clone(),
-                source,
+                source: Box::new(source),
             })?;
             builder.add(glob);
         }
         let set = builder.build().map_err(|source| RanError::InvalidGlob {
             pattern: patterns.join(", "),
-            source,
+            source: Box::new(source),
         })?;
         Ok(Self { set })
     }

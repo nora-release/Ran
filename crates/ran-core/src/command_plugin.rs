@@ -4,7 +4,7 @@ use crate::options::{opt_str, resolve_cwd, resolve_env_map};
 use crate::plugin::{
     BuildOutcome, DevPlugin, HookContext, ReloadOutcome, ResolvedTargetContribution,
 };
-use crate::process::{LaunchSpec, run_shell_for_target};
+use crate::process::{LaunchSpec, run_shell_for_target, shell_command};
 use async_trait::async_trait;
 
 /// Minimal universal shell-command plugin (`uses = "command"`).
@@ -72,13 +72,14 @@ impl DevPlugin for CommandPlugin {
         let cwd = resolve_cwd(ctx);
         let env = resolve_env_map(ctx, &ctx.target.env);
         let run_cmd = interpolate(run_cmd, &ctx.workspace_root, &ctx.artifacts);
+        let (executable, args) = shell_command(&run_cmd);
         let pid = ctx
             .supervisor
             .launch(
                 &ctx.target_id,
                 LaunchSpec {
-                    executable: "/bin/sh".into(),
-                    args: vec!["-c".to_string(), run_cmd],
+                    executable,
+                    args,
                     cwd,
                     env,
                     quiet: ctx.quiet_app,
