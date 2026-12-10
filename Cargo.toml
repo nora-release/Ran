@@ -10,7 +10,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 license = "MIT"
 rust-version = "1.88"
@@ -39,4 +39,4 @@ thiserror = "2.0"
 tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "process", "sync", "time", "signal", "io-util", "net"] }
 toml = "0.8"
 
-ran-core = { path = "crates/ran-core", version = "0.0.1" }
+ran-core = { path = "crates/ran-core", version = "0.0.2" }
