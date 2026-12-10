@@ -11,6 +11,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+mod tui;
+
 pub use ran_core;
 pub use ran_core::{
     BuildOutcome, ChangeHint, DevPlugin, HookContext, RanError, ReloadOutcome,
@@ -109,6 +111,10 @@ struct Cli {
     /// Stream raw build tool stdout/stderr instead of compact Vite-style output
     #[arg(short, long)]
     verbose: bool,
+
+    /// Print logs inline instead of the full-screen viewer with one tab per target
+    #[arg(long)]
+    no_tui: bool,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -246,6 +252,10 @@ hotkey = "b"
 
 async fn run_dev(cli: Cli, registry: PluginRegistry) -> ran_core::Result<i32> {
     let config_path = resolve_config_path(cli.config.as_deref())?;
+    let use_tui = !cli.no_tui
+        && !cli.once
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal();
 
     let mut session = RanSession::initialize(
         SessionOptions {
@@ -259,6 +269,10 @@ async fn run_dev(cli: Cli, registry: PluginRegistry) -> ran_core::Result<i32> {
         registry,
     )
     .await?;
+
+    if use_tui {
+        return run_dev_tui(session).await;
+    }
 
     if !session.run_initial_build().await {
         session.shutdown().await;
@@ -280,6 +294,34 @@ async fn run_dev(cli: Cli, registry: PluginRegistry) -> ran_core::Result<i32> {
     }
 
     session.run_watch_loop(control_rx).await
+}
+
+/// Runs the dev session inside the full-screen viewer, which owns the keyboard.
+async fn run_dev_tui(mut session: RanSession) -> ran_core::Result<i32> {
+    let (control_tx, mut control_rx) = mpsc::unbounded_channel();
+    let tui = tui::Tui::start(&session.target_ids(), session.hotkeys(), control_tx)?;
+
+    if !session
+        .run_initial_build_until(wait_for_quit(&mut control_rx))
+        .await
+    {
+        session.shutdown().await;
+        tui.finish(true);
+        return Ok(1);
+    }
+
+    let result = session.run_watch_loop(control_rx).await;
+    tui.finish(result.is_err());
+    result
+}
+
+/// Resolves when the user asks to quit; other keys are ignored until the first build is done.
+async fn wait_for_quit(rx: &mut mpsc::UnboundedReceiver<ControlCommand>) {
+    while let Some(command) = rx.recv().await {
+        if matches!(command, ControlCommand::Shutdown) {
+            return;
+        }
+    }
 }
 
 fn spawn_keyboard_loop(tx: mpsc::UnboundedSender<ControlCommand>, hotkeys: Vec<(char, String)>) {
