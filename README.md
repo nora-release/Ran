@@ -17,9 +17,30 @@ Like Vite, **`ran` core stays language-agnostic** — it ships only the DAG sche
   - `ran-plugin-xcode` (`plugins/xcode`) — incremental macOS `xcodebuild`, cached Apple Development signing, TCC-safe app restart, env injection
   - `ran-plugin-swift` (`plugins/swift`) — incremental SwiftPM CLI builds with inode-safe staging and shared runtime symlink
 
-## Install a Prebuilt Binary (No Rust Toolchain)
+## Install
 
-For projects that only use `command` targets and external plugins (Node, Python, Java, Go…), install the standalone `ran` on macOS (arm64 / x64) or Linux (x64 / arm64):
+`ran` is meant to be pinned per project, like any other dev dependency, so everyone on the team and CI run the same version. None of these options needs a Rust toolchain unless you build from source.
+
+### Python projects (PyPI)
+
+```bash
+uv add --dev ran-dev       # or: pip install ran-dev
+uv run ran
+```
+
+The `ran-dev` wheel holds only the prebuilt `ran` binary (macOS arm64 / x64, Linux x64 / arm64 glibc and musl, Windows x64). The version is pinned in `uv.lock` like any other dependency.
+
+### Rust projects (crates.io)
+
+```bash
+cargo install ran-dev      # the standalone CLI
+```
+
+To use the Rust plugins (`ran-plugin-rust`, `ran-plugin-xcode`, `ran-plugin-swift`), which are compiled in, add the crates to a dev crate in your workspace instead: see the Quick Start below.
+
+### Any project (standalone binary)
+
+For projects that only use `command` targets and external plugins (Node, Java, Go…), install the standalone `ran` on macOS (arm64 / x64) or Linux (x64 / arm64):
 
 ```bash
 curl -fsSL https://github.com/nora-release/Ran/releases/latest/download/install.sh | sh
@@ -29,7 +50,7 @@ It installs to `~/.local/bin` (set `RAN_INSTALL_DIR` to change it, `RAN_VERSION=
 
 On Windows (x64), download `ran-<version>-x86_64-pc-windows-msvc.zip` from the [latest release](https://github.com/nora-release/Ran/releases/latest), check it against `SHA256SUMS`, and put `ran.exe` on your `PATH`.
 
-The standalone binary bundles the built-in `command` plugin and the external JSON-RPC plugin host. Rust plugins such as `ran-plugin-rust`, `ran-plugin-xcode` and `ran-plugin-swift` are compiled in, so they need the project-local setup below.
+The prebuilt binary (from PyPI, `cargo install` or the release) bundles the built-in `command` plugin and the external JSON-RPC plugin host. Rust plugins are compiled in, so they need the project-local setup below.
 
 ## Quick Start (Project-Local Dependency — Rust Plugins)
 
@@ -43,10 +64,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ran-dev = { git = "https://github.com/nora-release/Ran.git" }
-ran-plugin-rust = { git = "https://github.com/nora-release/Ran.git" }
-ran-plugin-xcode = { git = "https://github.com/nora-release/Ran.git" }
-ran-plugin-swift = { git = "https://github.com/nora-release/Ran.git" }
+ran-dev = "0.1"
+ran-plugin-rust = "0.1"
+ran-plugin-xcode = "0.1"
+ran-plugin-swift = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 

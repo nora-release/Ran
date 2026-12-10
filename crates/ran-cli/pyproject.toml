@@ -1,0 +1,34 @@
+# Packages the `ran` binary as a Python wheel, so a project can pin it as a dev
+# dependency (`uv add --dev ran-dev`) without a Rust toolchain. The wheel holds only
+# the native binary; the version comes from the Cargo workspace.
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "ran-dev"
+dynamic = ["version"]
+description = "Save, and it already ran: a live dev orchestrator for polyglot monorepos"
+readme = "README.pypi.md"
+license = "MIT"
+requires-python = ">=3.8"
+keywords = ["dev-server", "watch", "hot-reload", "monorepo", "orchestrator"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Build Tools",
+]
+
+[project.urls]
+Homepage = "https://github.com/nora-release/Ran"
+Repository = "https://github.com/nora-release/Ran"
+Issues = "https://github.com/nora-release/Ran/issues"
+
+[tool.maturin]
+bindings = "bin"
+strip = true

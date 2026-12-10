@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Incremental macOS Xcode build and TCC-safe app reload plugin for ran"
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [lints]
 workspace = true
