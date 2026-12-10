@@ -1,0 +1,11 @@
+# Release: `bumpr patch --push` (or minor/major) updates every version below,
+# commits, tags v<version> and pushes; the tag triggers .github/workflows/release.yml,
+# which publishes GitHub Releases, PyPI (ran-dev) and crates.io.
+# Cargo.toml, the ran-core dependency and Cargo.lock are found automatically.
+
+[[files]]
+path = "README.md"
+pattern = '(?m)^ran-(?:dev|plugin-[a-z]+) = "(?P<version>[^"]+)"$'
+multiple = true
+primary = false
+label = "Quick Start dependency"
