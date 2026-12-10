@@ -226,9 +226,30 @@ impl RanSession {
         keys
     }
 
+    /// The targets this session runs, in startup order.
+    pub fn target_ids(&self) -> Vec<String> {
+        self.graph
+            .startup_waves()
+            .iter()
+            .flatten()
+            .filter(|id| self.targets.contains_key(id.as_str()))
+            .cloned()
+            .collect()
+    }
+
     /// Runs the initial startup waves before entering watch mode.
     /// Returns `false` if any wave fails or a termination signal arrives mid-build.
     pub async fn run_initial_build(&mut self) -> bool {
+        self.run_initial_build_until(std::future::pending::<()>())
+            .await
+    }
+
+    /// Like [`Self::run_initial_build`], but also gives up (returning `false`) once `cancel`
+    /// completes, e.g. when the user quits from a raw-mode terminal where Ctrl+C is a key.
+    pub async fn run_initial_build_until(
+        &mut self,
+        cancel: impl std::future::Future<Output = ()>,
+    ) -> bool {
         let start = Instant::now();
         let active_list = self.graph.active_targets().join(" · ");
         print_blank();
@@ -247,6 +268,11 @@ impl RanSession {
             sig = wait_for_shutdown_signal() => {
                 print_blank();
                 log_line("ran", Tone::Dim, format!("received {sig}, shutting down..."));
+                false
+            }
+            () = cancel => {
+                print_blank();
+                log_line("ran", Tone::Dim, "shutting down...");
                 false
             }
         };
@@ -601,6 +627,10 @@ impl RanSession {
     }
 
     fn print_ready_footer(&self) {
+        // A full-screen viewer shows its own key bar.
+        if crate::log::log_sink_active() {
+            return;
+        }
         let mut keys: Vec<String> = self
             .hotkeys()
             .into_iter()

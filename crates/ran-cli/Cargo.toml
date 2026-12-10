@@ -21,7 +21,9 @@ workspace = true
 clap.workspace = true
 crossterm.workspace = true
 ran-core.workspace = true
+ratatui.workspace = true
 tokio.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

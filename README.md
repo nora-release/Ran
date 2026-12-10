@@ -103,6 +103,7 @@ cargo run -p my-dev -- -v
 ## Examples
 
 - [examples/polyglot-web](examples/polyglot-web): a web/backend monorepo with Vite, Node, Python and Spring Boot, plus a guide to the patterns it uses. It needs only the prebuilt binary.
+- [examples/log-tabs](examples/log-tabs): three fake backends (plain `sh`, no toolchain) to try the log viewer: run `ran` there and switch between their tabs.
 - [examples/nora/ran.toml](examples/nora/ran.toml): a complete macOS app + Rust runtime + Swift CLI configuration.
 
 ## Long-Running Servers
@@ -130,6 +131,18 @@ hotkey = "a"
 ```
 
 A failed incremental build leaves the running server untouched.
+
+### Log Viewer
+
+In an interactive terminal, ran opens a full-screen log viewer. The `all` tab shows every line, each tagged with its target in its own color; the other tabs show one target each, so the output of several servers never mixes.
+
+| Key | Action |
+| --- | --- |
+| `←` / `→`, `Tab` / `Shift+Tab`, `0`–`9` | switch tab |
+| `↑` / `↓`, `PgUp` / `PgDn`, `Home` / `End` | scroll back; `End` follows new output again |
+| target hotkeys, `f`, `o`, `c`, `q` | rebuild a target, rebuild all, reopen apps, clear, quit |
+
+A dot on a tab marks new lines since you last looked at it, a red dot an error. If the first build fails, the viewer closes and its latest lines are printed to the terminal. Pass `--no-tui` (or pipe the output) to print logs inline instead.
 
 ### Readiness
 
@@ -199,8 +212,11 @@ Versions are bumped with [bumpr](https://github.com/elonehoo/bumpr) (`cargo inst
 
 ```bash
 bumpr patch --dry-run       # preview: Cargo.toml, Cargo.lock and the README versions
-bumpr patch --push          # or minor / major: commit, tag v<version>, push
+make release                # checks, then bumpr patch --push: commit, tag v<version>, push
+make release VERSION=minor  # or major, or an exact version such as 0.1.0
 ```
+
+`make release` runs fmt, clippy and the tests first, and only releases from a clean `main` that matches `origin/main`.
 
 The pushed tag triggers `.github/workflows/release.yml`, which builds the binaries and publishes them to GitHub Releases, PyPI (`ran-dev`) and crates.io.
 

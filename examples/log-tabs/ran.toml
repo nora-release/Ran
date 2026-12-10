@@ -1,0 +1,25 @@
+# Three fake backends whose logs would interleave in one terminal. Run `ran` here and
+# each gets its own tab (needs only `sh`, so it works without any toolchain).
+version = 1
+
+[targets.api]
+uses = "command"
+run = "sh servers/api.sh"
+restart = "never"
+ready = { log = "Started StartApplication", timeout_ms = 10000 }
+watch = ["servers/api.sh"]
+hotkey = "a"
+
+[targets.worker]
+uses = "command"
+run = "sh servers/worker.sh"
+ready = { log = "Application startup complete", timeout_ms = 10000 }
+watch = ["servers/worker.sh"]
+hotkey = "w"
+
+[targets.gateway]
+uses = "command"
+depends_on = ["api", "worker"]
+run = "sh servers/gateway.sh"
+watch = ["servers/gateway.sh"]
+hotkey = "g"

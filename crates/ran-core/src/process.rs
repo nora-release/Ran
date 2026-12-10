@@ -1,5 +1,5 @@
 use crate::error::{RanError, Result};
-use crate::log::{Tone, log_line, log_output_block, print_raw_line};
+use crate::log::{Tone, log_line, log_output_block, print_scoped_line};
 use crate::process_group::ProcessGroup;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -106,12 +106,13 @@ pub async fn run_command_for_target(
     let captured = Arc::new(Mutex::new(Vec::<String>::new()));
 
     let out_buf = Arc::clone(&captured);
+    let out_scope = target_id.to_string();
     let out_task = tokio::spawn(async move {
         if let Some(stream) = stdout {
             let mut lines = BufReader::new(stream).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if verbose {
-                    print_raw_line(&format!("  │ {line}"));
+                    print_scoped_line(&out_scope, &line);
                 } else {
                     out_buf.lock().await.push(line);
                 }
@@ -120,12 +121,13 @@ pub async fn run_command_for_target(
     });
 
     let err_buf = Arc::clone(&captured);
+    let err_scope = target_id.to_string();
     let err_task = tokio::spawn(async move {
         if let Some(stream) = stderr {
             let mut lines = BufReader::new(stream).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if verbose {
-                    print_raw_line(&format!("  │ {line}"));
+                    print_scoped_line(&err_scope, &line);
                 } else {
                     err_buf.lock().await.push(line);
                 }
