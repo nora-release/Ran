@@ -79,9 +79,10 @@ cargo run -p my-dev -- --once --no-launch
 cargo run -p my-dev -- -v
 ```
 
-## Example `ran.toml`
+## Examples
 
-See [examples/nora/ran.toml](examples/nora/ran.toml) for a complete macOS App + Rust Runtime + Swift CLI configuration.
+- [examples/polyglot-web](examples/polyglot-web): a web/backend monorepo with Vite, Node, Python and Spring Boot, plus a guide to the patterns it uses. It needs only the prebuilt binary.
+- [examples/nora/ran.toml](examples/nora/ran.toml): a complete macOS app + Rust runtime + Swift CLI configuration.
 
 ## Long-Running Servers
 
