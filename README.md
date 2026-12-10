@@ -64,10 +64,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ran-dev = "0.0.2"
-ran-plugin-rust = "0.0.2"
-ran-plugin-xcode = "0.0.2"
-ran-plugin-swift = "0.0.2"
+ran-dev = "0.0.3"
+ran-plugin-rust = "0.0.3"
+ran-plugin-xcode = "0.0.3"
+ran-plugin-swift = "0.0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 

@@ -870,7 +870,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "ran-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "ran-dev"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "clap",
  "crossterm",
@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "ran-plugin-rust"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "async-trait",
  "ran-core",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "ran-plugin-sdk"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "ran-core",
  "serde_json",
@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "ran-plugin-swift"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "async-trait",
  "ran-core",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "ran-plugin-xcode"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "async-trait",
  "ran-core",
