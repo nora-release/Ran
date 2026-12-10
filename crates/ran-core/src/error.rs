@@ -45,6 +45,9 @@ pub enum RanError {
     #[error("plugin '{plugin}' failed: {message}")]
     Plugin { plugin: String, message: String },
 
+    #[error("not ready: {0}")]
+    NotReady(String),
+
     #[error("watcher error: {0}")]
     Watcher(String),
 
