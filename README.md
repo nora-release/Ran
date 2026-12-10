@@ -29,10 +29,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ran-dev = { git = "https://github.com/nora-release/ran.git" }
-ran-plugin-rust = { git = "https://github.com/nora-release/ran.git" }
-ran-plugin-xcode = { git = "https://github.com/nora-release/ran.git" }
-ran-plugin-swift = { git = "https://github.com/nora-release/ran.git" }
+ran-dev = { git = "https://github.com/nora-release/Ran.git" }
+ran-plugin-rust = { git = "https://github.com/nora-release/Ran.git" }
+ran-plugin-xcode = { git = "https://github.com/nora-release/Ran.git" }
+ran-plugin-swift = { git = "https://github.com/nora-release/Ran.git" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
