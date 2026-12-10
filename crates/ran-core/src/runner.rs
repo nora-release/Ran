@@ -5,6 +5,7 @@ use crate::graph::{PathMatcher, TargetGraph};
 use crate::log::{Tone, clear_screen, log_line, log_status, paint, print_blank, print_raw_line};
 use crate::plugin::{DevPlugin, HookContext, PluginRegistry};
 use crate::process::ProcessSupervisor;
+use crate::ready::wait_until_ready;
 use crate::signing::resolve_debug_sign_identity;
 use crate::watcher::WorkspaceWatcher;
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,6 +132,22 @@ impl RanSession {
                 .filter_map(|id| {
                     let patterns = &config.targets.get(id.as_str())?.log_ignore;
                     (!patterns.is_empty()).then(|| (id.to_string(), patterns.clone()))
+                })
+                .collect(),
+        )
+        .with_ready_log(
+            graph
+                .active_targets()
+                .iter()
+                .filter_map(|id| {
+                    let text = config
+                        .targets
+                        .get(id.as_str())?
+                        .ready
+                        .as_ref()?
+                        .log
+                        .clone()?;
+                    Some((id.to_string(), text))
                 })
                 .collect(),
         );
@@ -433,6 +450,7 @@ impl RanSession {
                 let keep_running = !is_startup
                     && compiled.config.restart == RestartPolicy::Never
                     && !batch.manual.contains(&target_id);
+                let ready = compiled.config.ready.clone();
 
                 join_set.spawn(async move {
                     let started = Instant::now();
@@ -451,9 +469,25 @@ impl RanSession {
                     let reload_summary = if let Some(pid) = running {
                         Some(format!("rebuilt · still running · pid {pid}"))
                     } else if reload_strategy != ReloadStrategy::None {
-                        match plugin.reload(&ctx, &outcome).await {
+                        let summary = match plugin.reload(&ctx, &outcome).await {
                             Ok(r) => r.summary,
                             Err(err) => return (target_id, Err(err), started.elapsed()),
+                        };
+                        // Dependents in later waves start only once a probed target is ready.
+                        match ready.filter(|_| ctx.launch_enabled) {
+                            Some(probe) => {
+                                match wait_until_ready(&target_id, &probe, &ctx.supervisor).await {
+                                    Ok(took) => Some(format!(
+                                        "{} · ready in {:.1}s",
+                                        summary.unwrap_or_else(|| "started".to_string()),
+                                        took.as_secs_f64()
+                                    )),
+                                    Err(err) => {
+                                        return (target_id, Err(err), started.elapsed());
+                                    }
+                                }
+                            }
+                            None => summary,
                         }
                     } else {
                         None

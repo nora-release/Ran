@@ -95,6 +95,41 @@ hotkey = "a"
 
 A failed incremental build leaves the running server untouched.
 
+### Readiness
+
+`depends_on` waits for a target to be built and started. For a server, give it a `ready` probe so its dependents wait until it actually serves:
+
+```toml
+[targets.api]
+uses = "command"
+run = "mvn -f servers/api spring-boot:run"
+ready = { http = "http://localhost:8080/actuator/health", timeout_ms = 120000 }
+
+[targets.db]
+uses = "command"
+run = "docker compose up postgres"
+ready = { tcp = "127.0.0.1:5432" }
+
+[targets.worker]
+uses = "command"
+run = "uv run python -m worker"
+ready = { log = "Application startup complete" }
+
+[targets.web]
+uses = "command"
+depends_on = ["api", "db"]
+run = "pnpm --filter web dev"
+restart = "never"
+```
+
+Each probe sets exactly one of:
+
+- `http`: an `http://` URL that answers `GET` with a 2xx status
+- `tcp`: a `host:port` that accepts connections
+- `log`: text that appears in the target's output
+
+`timeout_ms` (default 60000) bounds the wait and `interval_ms` (default 250) spaces the attempts. When the probe times out, or the process exits before it passes, the target fails and its dependents are not started. A restart from a hotkey or a watched change runs the probe again.
+
 ## Writing an External Plugin (Any Language)
 
 Declare any executable under `[plugins.<name>]` in `ran.toml`:

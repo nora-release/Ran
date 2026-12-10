@@ -72,6 +72,82 @@ pub struct ExternalPluginSpec {
     pub env: BTreeMap<String, String>,
 }
 
+/// How ran tells that a started target is ready, so targets that depend on it wait for it.
+/// Exactly one of `http`, `tcp` or `log` is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadyProbe {
+    /// An `http://` URL that answers with a 2xx status once the target is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<String>,
+    /// A `host:port` that accepts connections once the target is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp: Option<String>,
+    /// Text the target's output contains once it is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// How long to wait before giving up.
+    #[serde(default = "ReadyProbe::default_timeout_ms")]
+    pub timeout_ms: u64,
+    /// How long to wait between `http` and `tcp` attempts.
+    #[serde(default = "ReadyProbe::default_interval_ms")]
+    pub interval_ms: u64,
+}
+
+impl ReadyProbe {
+    fn default_timeout_ms() -> u64 {
+        60_000
+    }
+
+    fn default_interval_ms() -> u64 {
+        250
+    }
+
+    fn validate(&self, target: &str) -> Result<()> {
+        let kinds = [&self.http, &self.tcp, &self.log]
+            .iter()
+            .filter(|kind| kind.is_some())
+            .count();
+        if kinds != 1 {
+            return Err(RanError::InvalidConfig(format!(
+                "target '{target}' ready needs exactly one of http, tcp or log"
+            )));
+        }
+        if let Some(url) = &self.http
+            && !url.starts_with("http://")
+        {
+            return Err(RanError::InvalidConfig(format!(
+                "target '{target}' ready.http must be an http:// URL, got '{url}'"
+            )));
+        }
+        if let Some(addr) = &self.tcp
+            && !addr
+                .rsplit_once(':')
+                .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
+        {
+            return Err(RanError::InvalidConfig(format!(
+                "target '{target}' ready.tcp must be host:port, got '{addr}'"
+            )));
+        }
+        if self.log.as_deref() == Some("") {
+            return Err(RanError::InvalidConfig(format!(
+                "target '{target}' ready.log must not be empty"
+            )));
+        }
+        Ok(())
+    }
+
+    /// What the probe waits for, for the console.
+    pub fn describe(&self) -> String {
+        match (&self.http, &self.tcp, &self.log) {
+            (Some(url), _, _) => url.clone(),
+            (_, Some(addr), _) => format!("tcp {addr}"),
+            (_, _, Some(text)) => format!("log \"{text}\""),
+            _ => "ready".to_string(),
+        }
+    }
+}
+
 /// Whether a change to a target's watched files restarts its running process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -114,6 +190,9 @@ pub struct TargetConfig {
     pub reload: ReloadStrategy,
     #[serde(default)]
     pub restart: RestartPolicy,
+    /// When set, the target counts as started (and its dependents start) only once this passes.
+    #[serde(default)]
+    pub ready: Option<ReadyProbe>,
     /// Optional single-character interactive hotkey in the `ran` console.
     #[serde(default)]
     pub hotkey: Option<String>,
@@ -163,6 +242,9 @@ impl RanConfig {
                 return Err(RanError::InvalidConfig(format!(
                     "target '{id}' hotkey must be a single character, got '{hotkey}'"
                 )));
+            }
+            if let Some(ready) = &target.ready {
+                ready.validate(id)?;
             }
             for dep in &target.depends_on {
                 if !self.targets.contains_key(dep) {

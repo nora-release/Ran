@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio::time::Duration;
 
 /// Runs a build/helper command.
@@ -237,6 +237,8 @@ struct ManagedEntry {
     /// The launched process's group, which outlives the process itself when the process
     /// exits on its own but leaves children behind.
     group: Option<u32>,
+    /// Turns true once this launch's output contains the target's `ready.log` text.
+    log_ready: Option<watch::Receiver<bool>>,
     intentional_stop: bool,
 }
 
@@ -245,6 +247,7 @@ struct ManagedEntry {
 pub struct ProcessSupervisor {
     entries: Arc<Mutex<BTreeMap<String, ManagedEntry>>>,
     log_ignore: Arc<BTreeMap<String, Vec<String>>>,
+    ready_log: Arc<BTreeMap<String, String>>,
 }
 
 impl ProcessSupervisor {
@@ -257,19 +260,40 @@ impl ProcessSupervisor {
         Self {
             entries: Arc::default(),
             log_ignore: Arc::new(log_ignore),
+            ready_log: Arc::default(),
         }
     }
 
-    fn forward_lines<R>(&self, target_id: &str, reader: R)
-    where
+    /// Watches each listed target's output for its text, for `ready = { log = "..." }`.
+    pub fn with_ready_log(mut self, ready_log: BTreeMap<String, String>) -> Self {
+        self.ready_log = Arc::new(ready_log);
+        self
+    }
+
+    /// Prints a target's output lines (unless `quiet`) and flags `ready` once a line
+    /// contains the target's ready text.
+    fn forward_lines<R>(
+        &self,
+        target_id: &str,
+        reader: R,
+        quiet: bool,
+        ready: Option<Arc<watch::Sender<bool>>>,
+    ) where
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
     {
         let tag = target_id.to_string();
         let ignore = self.log_ignore.get(target_id).cloned().unwrap_or_default();
+        let ready_text = self.ready_log.get(target_id).cloned();
         tokio::spawn(async move {
             let mut lines = BufReader::new(reader).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                if shows_line(&line, &ignore) {
+                if let (Some(sender), Some(text)) = (&ready, &ready_text)
+                    && !*sender.borrow()
+                    && line.contains(text.as_str())
+                {
+                    sender.send_replace(true);
+                }
+                if !quiet && shows_line(&line, &ignore) {
                     log_line(&tag, Tone::Dim, line);
                 }
             }
@@ -294,7 +318,9 @@ impl ProcessSupervisor {
             .stdin(Stdio::null());
         in_own_group(&mut cmd);
 
-        if spec.quiet {
+        // A quiet process's output is still read when its readiness shows up in it.
+        let watches_log = self.ready_log.contains_key(target_id);
+        if spec.quiet && !watches_log {
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         } else {
             cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -303,13 +329,17 @@ impl ProcessSupervisor {
         let mut child = cmd.spawn()?;
         let pid = child.id().unwrap_or(0);
 
-        if !spec.quiet {
-            if let Some(stdout) = child.stdout.take() {
-                self.forward_lines(target_id, stdout);
-            }
-            if let Some(stderr) = child.stderr.take() {
-                self.forward_lines(target_id, stderr);
-            }
+        let (log_ready, ready_sender) = if watches_log {
+            let (sender, receiver) = watch::channel(false);
+            (Some(receiver), Some(Arc::new(sender)))
+        } else {
+            (None, None)
+        };
+        if let Some(stdout) = child.stdout.take() {
+            self.forward_lines(target_id, stdout, spec.quiet, ready_sender.clone());
+        }
+        if let Some(stderr) = child.stderr.take() {
+            self.forward_lines(target_id, stderr, spec.quiet, ready_sender);
         }
 
         let mut map = self.entries.lock().await;
@@ -319,6 +349,7 @@ impl ProcessSupervisor {
                 spec,
                 child: Some(child),
                 group: (pid > 1).then_some(pid),
+                log_ready,
                 intentional_stop: false,
             },
         );
@@ -376,6 +407,13 @@ impl ProcessSupervisor {
             Ok(None) => child.id(),
             _ => None,
         }
+    }
+
+    /// For a target with `ready = { log = "..." }`: turns true once the current launch's
+    /// output contains the text.
+    pub async fn log_ready(&self, target_id: &str) -> Option<watch::Receiver<bool>> {
+        let map = self.entries.lock().await;
+        map.get(target_id)?.log_ready.clone()
     }
 
     pub async fn relaunch_last(&self, target_id: &str) -> Result<Option<u32>> {
