@@ -19,9 +19,19 @@ restart = "never"
 ready = { http = "http://127.0.0.1:8080/actuator/health", timeout_ms = 180000 }
 hotkey = "a"
 
+# Python dependencies: synced at startup and again when pyproject.toml changes.
+# uvicorn --reload watches only .py files, so it never reinstalls packages itself.
+[targets.worker-deps]
+uses = "command"
+cwd = "services/worker"
+watch = ["services/worker/pyproject.toml"]
+build = "uv sync"
+reload = "none"
+
 # Python: uvicorn reloads itself; ran only supervises it.
 [targets.worker]
 uses = "command"
+depends_on = ["worker-deps"]
 cwd = "services/worker"
 run = "uv run uvicorn app:app --reload --host 127.0.0.1 --port 8000"
 restart = "never"

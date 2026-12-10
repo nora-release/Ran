@@ -21,9 +21,10 @@ make dev        # or: ran
 ran starts the targets in dependency order, waiting for each one's readiness probe before starting the targets that depend on it:
 
 ```
-  RAN  v0.1.0  building api · deps · worker · gateway · web · admin...
+  RAN  v0.1.0  building api · deps · worker-deps · worker · gateway · web · admin...
 
   ➜  deps       ready  1.2s
+  ➜  worker-deps  ready  0.4s
   ➜  worker     running · pid 4120 · ready in 1.4s  1.4s
   ➜  api        running · pid 4118 · ready in 9.7s  14.1s
   ➜  gateway    running · pid 4290 · ready in 0.2s  0.2s
@@ -43,6 +44,7 @@ Open http://127.0.0.1:5173: the page shows the gateway's view of the API and the
 | `services/gateway/src/index.js` | `node --watch` restarts the gateway; ran does nothing |
 | `servers/api/src/main/java/.../HelloController.java` | ran runs `mvn compile`; devtools restarts the app inside the running JVM |
 | `apps/*/package.json` | ran runs `pnpm install` again |
+| `services/worker/pyproject.toml` | ran runs `uv sync`; the worker keeps running and imports the new packages on its next reload |
 | key `a`, `p`, `g`, `w`, `d` | restarts that service |
 | Ctrl+C | stops every service and everything each one started |
 
@@ -76,7 +78,16 @@ ready = { http = "http://127.0.0.1:8080/actuator/health", timeout_ms = 180000 }
 
 **A server that must be rebuilt and restarted**: leave out `restart` (it defaults to `on-change`), and a watched change runs `build`, then restarts `run`.
 
-**A one-shot step** (installing dependencies, generating code): `build` with `reload = "none"`; other targets list it in `depends_on`.
+**A one-shot step** (installing dependencies, generating code): `build` with `reload = "none"`; other targets list it in `depends_on`. Give it `watch` on its manifest so it runs again when that changes:
+
+```toml
+[targets.worker-deps]
+uses = "command"
+cwd = "services/worker"
+watch = ["services/worker/pyproject.toml"]
+build = "uv sync"
+reload = "none"
+```
 
 **Readiness**: pick the probe that matches what the service exposes:
 - `http`: a health URL
