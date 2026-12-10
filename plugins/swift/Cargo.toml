@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Incremental SwiftPM CLI builder plugin with inode-safe staging for ran"
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [lints]
 workspace = true

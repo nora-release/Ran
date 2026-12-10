@@ -16,6 +16,9 @@ license = "MIT"
 rust-version = "1.88"
 description = "Plugin-driven live dev orchestrator for native polyglot apps (Swift, Rust, CLI, and more)"
 repository = "https://github.com/nora-release/Ran"
+readme = "README.md"
+keywords = ["dev-server", "watch", "hot-reload", "monorepo", "orchestrator"]
+categories = ["development-tools", "command-line-utilities"]
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
@@ -36,4 +39,4 @@ thiserror = "2.0"
 tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "process", "sync", "time", "signal", "io-util", "net"] }
 toml = "0.8"
 
-ran-core = { path = "crates/ran-core" }
+ran-core = { path = "crates/ran-core", version = "0.1.0" }
