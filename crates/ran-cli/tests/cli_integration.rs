@@ -261,11 +261,16 @@ fn wait_for_pid_file(path: &std::path::Path) -> Option<u32> {
 
 #[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    // A killed process stays a zombie until its parent (often launchd or init, for an
+    // orphan) reaps it, and `kill -0` still finds zombies: they count as gone here.
+    std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|out| {
+            let stat = String::from_utf8_lossy(&out.stdout);
+            let stat = stat.trim();
+            !stat.is_empty() && !stat.starts_with('Z')
+        })
 }
 
 /// A `run` command whose real server is a grandchild of ran (like `pnpm dev` → `vite`)

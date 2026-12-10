@@ -685,8 +685,16 @@ mod process_group_tests {
     }
 
     fn alive(pid: u32) -> bool {
-        // SAFETY: kill(2) with signal 0 only checks that the process exists.
-        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+        // A killed process stays a zombie until its parent (often launchd or init, for an
+        // orphan) reaps it, and `kill -0` still finds zombies: they count as gone here.
+        std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .is_ok_and(|out| {
+                let stat = String::from_utf8_lossy(&out.stdout);
+                let stat = stat.trim();
+                !stat.is_empty() && !stat.starts_with('Z')
+            })
     }
 
     #[tokio::test]
