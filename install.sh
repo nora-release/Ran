@@ -4,7 +4,7 @@
 #   curl -fsSL https://github.com/nora-release/Ran/releases/latest/download/install.sh | sh
 #
 # Environment:
-#   RAN_VERSION      tag to install, e.g. v0.2.0 (default: the latest release)
+#   RAN_VERSION      tag to install, e.g. v0.0.1 (default: the latest release)
 #   RAN_INSTALL_DIR  where to put `ran` (default: $HOME/.local/bin)
 #   RAN_DOWNLOAD_BASE  mirror of the releases download URL (default: GitHub)
 set -eu

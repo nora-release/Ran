@@ -46,7 +46,7 @@ For projects that only use `command` targets and external plugins (Node, Java, G
 curl -fsSL https://github.com/nora-release/Ran/releases/latest/download/install.sh | sh
 ```
 
-It installs to `~/.local/bin` (set `RAN_INSTALL_DIR` to change it, `RAN_VERSION=v0.2.0` to pin a release) and checks the download against the release's `SHA256SUMS`. Then describe your services in `ran.toml` and run `ran`, or wire `make dev` to it.
+It installs to `~/.local/bin` (set `RAN_INSTALL_DIR` to change it, `RAN_VERSION=v0.0.1` to pin a release) and checks the download against the release's `SHA256SUMS`. Then describe your services in `ran.toml` and run `ran`, or wire `make dev` to it.
 
 On Windows (x64), download `ran-<version>-x86_64-pc-windows-msvc.zip` from the [latest release](https://github.com/nora-release/Ran/releases/latest), check it against `SHA256SUMS`, and put `ran.exe` on your `PATH`.
 
@@ -64,10 +64,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ran-dev = "0.1"
-ran-plugin-rust = "0.1"
-ran-plugin-xcode = "0.1"
-ran-plugin-swift = "0.1"
+ran-dev = "0.0.1"
+ran-plugin-rust = "0.0.1"
+ran-plugin-xcode = "0.0.1"
+ran-plugin-swift = "0.0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
