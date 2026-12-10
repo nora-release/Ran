@@ -243,3 +243,124 @@ reload = "restart"
         "supervised daemon pid {daemon_pid} should have been terminated on ran exit"
     );
 }
+
+/// Waits up to five seconds for `path` to hold a process ID.
+#[cfg(unix)]
+fn wait_for_pid_file(path: &std::path::Path) -> Option<u32> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if let Ok(raw) = fs::read_to_string(path)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+        {
+            return Some(pid);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    None
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// A `run` command whose real server is a grandchild of ran (like `pnpm dev` → `vite`)
+/// must not outlive ran: stopping the shell alone would orphan it.
+#[cfg(unix)]
+#[test]
+fn sigterm_stops_grandchildren_of_supervised_commands() {
+    let dir = tempdir().expect("tempdir");
+    let pid_file = dir.path().join("server.pid");
+    let config_path = dir.path().join("ran.toml");
+    fs::write(
+        &config_path,
+        format!(
+            r#"version = 1
+
+[targets.svc]
+uses = "command"
+run = "sh -c 'echo $$ > \"{}\"; exec sleep 60' & wait"
+reload = "restart"
+"#,
+            pid_file.display()
+        ),
+    )
+    .expect("write ran.toml");
+
+    let mut child = Command::new(ran_bin())
+        .args(["--config"])
+        .arg(&config_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn ran");
+
+    let server_pid = wait_for_pid_file(&pid_file).expect("server should have written its pid");
+
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let _ = child.wait();
+
+    let still_alive = pid_alive(server_pid);
+    if still_alive {
+        let _ = Command::new("kill")
+            .args(["-KILL", &server_pid.to_string()])
+            .status();
+    }
+    assert!(
+        !still_alive,
+        "grandchild server pid {server_pid} outlived ran"
+    );
+}
+
+/// A build still running when ran is told to stop must not keep running on its own.
+#[cfg(unix)]
+#[test]
+fn sigterm_during_initial_build_stops_the_build() {
+    let dir = tempdir().expect("tempdir");
+    let pid_file = dir.path().join("build.pid");
+    let config_path = dir.path().join("ran.toml");
+    fs::write(
+        &config_path,
+        format!(
+            r#"version = 1
+
+[targets.slow]
+uses = "command"
+build = "sh -c 'echo $$ > \"{}\"; exec sleep 60'"
+reload = "none"
+"#,
+            pid_file.display()
+        ),
+    )
+    .expect("write ran.toml");
+
+    let mut child = Command::new(ran_bin())
+        .args(["--no-launch", "--config"])
+        .arg(&config_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn ran");
+
+    let build_pid = wait_for_pid_file(&pid_file).expect("build should have written its pid");
+
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let _ = child.wait();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    let still_alive = pid_alive(build_pid);
+    if still_alive {
+        let _ = Command::new("kill")
+            .args(["-KILL", &build_pid.to_string()])
+            .status();
+    }
+    assert!(!still_alive, "build pid {build_pid} outlived ran");
+}
