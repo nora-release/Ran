@@ -1,4 +1,4 @@
-use crate::config::{RanConfig, ReloadStrategy, TargetConfig};
+use crate::config::{RanConfig, ReloadStrategy, RestartPolicy, TargetConfig};
 use crate::error::Result;
 use crate::external_plugin::ExternalPlugin;
 use crate::graph::{PathMatcher, TargetGraph};
@@ -53,6 +53,8 @@ struct PendingChanges {
     files_by_target: BTreeMap<String, BTreeSet<String>>,
     flags_by_target: BTreeMap<String, BTreeMap<String, String>>,
     summary_files: Vec<String>,
+    /// Targets rebuilt from a hotkey: these restart even with `restart = "never"`.
+    manual: BTreeSet<String>,
 }
 
 impl PendingChanges {
@@ -76,6 +78,11 @@ impl PendingChanges {
         if !self.summary_files.iter().any(|existing| existing == file) {
             self.summary_files.push(file.to_string());
         }
+    }
+
+    fn record_manual(&mut self, target_id: &str, reason: &str) {
+        self.record(target_id, reason, BTreeMap::new());
+        self.manual.insert(target_id.to_string());
     }
 
     fn take(&mut self) -> Self {
@@ -289,7 +296,7 @@ impl RanSession {
                         }
                         ControlCommand::TriggerAll { reason } => {
                             for id in self.graph.active_targets() {
-                                pending.record(id, &reason, BTreeMap::new());
+                                pending.record_manual(id, &reason);
                             }
                             debounce_deadline = None;
                             let batch = pending.take();
@@ -299,7 +306,7 @@ impl RanSession {
                         ControlCommand::TriggerTargets { targets, reason } => {
                             for id in targets {
                                 if self.targets.contains_key(&id) {
-                                    pending.record(&id, &reason, BTreeMap::new());
+                                    pending.record_manual(&id, &reason);
                                 }
                             }
                             debounce_deadline = None;
@@ -423,6 +430,9 @@ impl RanSession {
                     supervisor: self.supervisor.clone(),
                 };
                 let reload_strategy = compiled.config.reload;
+                let keep_running = !is_startup
+                    && compiled.config.restart == RestartPolicy::Never
+                    && !batch.manual.contains(&target_id);
 
                 join_set.spawn(async move {
                     let started = Instant::now();
@@ -433,7 +443,14 @@ impl RanSession {
                         Ok(o) => o,
                         Err(err) => return (target_id, Err(err), started.elapsed()),
                     };
-                    let reload_summary = if reload_strategy != ReloadStrategy::None {
+                    let running = if keep_running {
+                        ctx.supervisor.running_pid(&target_id).await
+                    } else {
+                        None
+                    };
+                    let reload_summary = if let Some(pid) = running {
+                        Some(format!("rebuilt · still running · pid {pid}"))
+                    } else if reload_strategy != ReloadStrategy::None {
                         match plugin.reload(&ctx, &outcome).await {
                             Ok(r) => r.summary,
                             Err(err) => return (target_id, Err(err), started.elapsed()),

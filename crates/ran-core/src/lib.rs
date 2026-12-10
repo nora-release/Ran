@@ -13,8 +13,8 @@ pub mod watcher;
 
 pub use command_plugin::CommandPlugin;
 pub use config::{
-    DEFAULT_CONFIG_NAME, DevSettings, ExternalPluginSpec, RanConfig, ReloadStrategy, TargetConfig,
-    interpolate,
+    DEFAULT_CONFIG_NAME, DevSettings, ExternalPluginSpec, RanConfig, ReloadStrategy, RestartPolicy,
+    TargetConfig, interpolate,
 };
 pub use error::{RanError, Result};
 pub use external_plugin::{ExternalPlugin, PluginRpcRequest, PluginRpcResponse};

@@ -72,6 +72,19 @@ pub struct ExternalPluginSpec {
     pub env: BTreeMap<String, String>,
 }
 
+/// Whether a change to a target's watched files restarts its running process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RestartPolicy {
+    /// Rebuild, then restart the process (or reload it however its plugin does).
+    #[default]
+    OnChange,
+    /// Rebuild only and leave a running process alone, for servers that reload
+    /// themselves (Vite, `uvicorn --reload`, Spring Boot devtools). The process is
+    /// still started when it is not running, and its hotkey still restarts it.
+    Never,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReloadStrategy {
@@ -99,6 +112,8 @@ pub struct TargetConfig {
     pub build_env: BTreeMap<String, String>,
     #[serde(default)]
     pub reload: ReloadStrategy,
+    #[serde(default)]
+    pub restart: RestartPolicy,
     /// Optional single-character interactive hotkey in the `ran` console.
     #[serde(default)]
     pub hotkey: Option<String>,
