@@ -1,0 +1,63 @@
+# A web/backend monorepo driven by `ran`: two Vite apps, a Node gateway, a Python
+# worker and a Spring Boot API. `make dev` (or `ran`) boots them in dependency order;
+# Ctrl+C stops every process they started.
+version = 1
+
+[dev]
+debounce_ms = 300
+ignore = ["**/node_modules/**", "**/target/**", "**/.venv/**", "**/__pycache__/**"]
+
+# Spring Boot: a change under src/main recompiles, and devtools restarts the app in
+# the running JVM. The JVM itself keeps running (`restart = "never"`).
+[targets.api]
+uses = "command"
+cwd = "servers/api"
+watch = ["servers/api/src/main/**", "servers/api/pom.xml"]
+build = "mvn -q -o compile || mvn -q compile"
+run = "mvn -q spring-boot:run"
+restart = "never"
+ready = { http = "http://127.0.0.1:8080/actuator/health", timeout_ms = 180000 }
+hotkey = "a"
+
+# Python: uvicorn reloads itself; ran only supervises it.
+[targets.worker]
+uses = "command"
+cwd = "services/worker"
+run = "uv run uvicorn app:app --reload --host 127.0.0.1 --port 8000"
+restart = "never"
+ready = { log = "Application startup complete", timeout_ms = 120000 }
+hotkey = "p"
+
+# Node: `node --watch` restarts itself. It starts once the API and worker serve.
+[targets.gateway]
+uses = "command"
+depends_on = ["api", "worker"]
+cwd = "services/gateway"
+run = "node --watch src/index.js"
+restart = "never"
+ready = { http = "http://127.0.0.1:3000/health" }
+hotkey = "g"
+
+# JS dependencies: installed at startup and again when a manifest changes.
+[targets.deps]
+uses = "command"
+watch = ["package.json", "pnpm-workspace.yaml", "apps/*/package.json"]
+build = "pnpm install"
+reload = "none"
+
+# Vite: HMR is Vite's job, so ran never restarts the dev servers on its own.
+[targets.web]
+uses = "command"
+depends_on = ["deps", "gateway"]
+run = "pnpm --filter web dev"
+restart = "never"
+ready = { http = "http://127.0.0.1:5173/" }
+hotkey = "w"
+
+[targets.admin]
+uses = "command"
+depends_on = ["deps", "gateway"]
+run = "pnpm --filter admin dev"
+restart = "never"
+ready = { http = "http://127.0.0.1:5174/" }
+hotkey = "d"

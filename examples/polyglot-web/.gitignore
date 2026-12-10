@@ -1,0 +1,6 @@
+node_modules/
+servers/api/target/
+services/worker/.venv/
+services/worker/uv.lock
+__pycache__/
+pnpm-lock.yaml

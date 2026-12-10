@@ -1,0 +1,9 @@
+packages:
+  - "apps/*"
+
+# Vite needs esbuild's install script, which pnpm 10+ skips unless allowed:
+# `allowBuilds` for pnpm 11, `onlyBuiltDependencies` for pnpm 10.
+allowBuilds:
+  esbuild: true
+onlyBuiltDependencies:
+  - esbuild
