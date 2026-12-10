@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag such as v0.2.0 (matching the workspace version) to publish:
+# Push a tag such as v0.0.1 (matching the workspace version) to publish:
 # - prebuilt `ran` binaries to GitHub Releases,
 # - the `ran-dev` wheels to PyPI (`uv add --dev ran-dev`),
 # - the workspace crates to crates.io (`cargo install ran-dev`).
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to (re)build, e.g. v0.2.0
+        description: Existing tag to (re)build, e.g. v0.0.1
         required: true
 
 permissions:

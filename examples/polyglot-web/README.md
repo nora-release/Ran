@@ -21,7 +21,7 @@ make dev        # or: ran
 ran starts the targets in dependency order, waiting for each one's readiness probe before starting the targets that depend on it:
 
 ```
-  RAN  v0.1.0  building api · deps · worker-deps · worker · gateway · web · admin...
+  RAN  v0.0.1  building api · deps · worker-deps · worker · gateway · web · admin...
 
   ➜  deps       ready  1.2s
   ➜  worker-deps  ready  0.4s
