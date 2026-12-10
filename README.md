@@ -17,7 +17,19 @@ Like Vite, **`ran` core stays language-agnostic** — it ships only the DAG sche
   - `ran-plugin-xcode` (`plugins/xcode`) — incremental macOS `xcodebuild`, cached Apple Development signing, TCC-safe app restart, env injection
   - `ran-plugin-swift` (`plugins/swift`) — incremental SwiftPM CLI builds with inode-safe staging and shared runtime symlink
 
-## Quick Start (Project-Local Dependency — Recommended)
+## Install a Prebuilt Binary (No Rust Toolchain)
+
+For projects that only use `command` targets and external plugins (Node, Python, Java, Go…), install the standalone `ran` on macOS (arm64 / x64) or Linux (x64 / arm64):
+
+```bash
+curl -fsSL https://github.com/nora-release/Ran/releases/latest/download/install.sh | sh
+```
+
+It installs to `~/.local/bin` (set `RAN_INSTALL_DIR` to change it, `RAN_VERSION=v0.2.0` to pin a release) and checks the download against the release's `SHA256SUMS`. Then describe your services in `ran.toml` and run `ran`, or wire `make dev` to it.
+
+The standalone binary bundles the built-in `command` plugin and the external JSON-RPC plugin host. Rust plugins such as `ran-plugin-rust`, `ran-plugin-xcode` and `ran-plugin-swift` are compiled in, so they need the project-local setup below.
+
+## Quick Start (Project-Local Dependency — Rust Plugins)
 
 Add `ran-dev` and only the plugins your project uses to a small dev crate (e.g. `tools/dev` or `xtask`) in your Cargo workspace:
 
