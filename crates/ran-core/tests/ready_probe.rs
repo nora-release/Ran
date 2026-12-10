@@ -48,7 +48,10 @@ run = "if [ -f api.up ]; then echo yes > web.saw; else echo no > web.saw; fi; ex
 async fn dependents_start_only_after_the_probe_passes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().canonicalize().expect("root");
-    write_config(&root, "sleep 0.5; touch api.up; echo listening; exec sleep 60");
+    write_config(
+        &root,
+        "sleep 0.5; touch api.up; echo listening; exec sleep 60",
+    );
 
     let mut session = session(&root).await;
     assert!(session.run_initial_build().await, "startup succeeds");
@@ -59,7 +62,9 @@ async fn dependents_start_only_after_the_probe_passes() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(
-        fs::read_to_string(root.join("web.saw")).unwrap_or_default().trim(),
+        fs::read_to_string(root.join("web.saw"))
+            .unwrap_or_default()
+            .trim(),
         "yes",
         "web started before api was ready"
     );
