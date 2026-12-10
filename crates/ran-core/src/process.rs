@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
-use tokio::time::{Duration, timeout};
+use tokio::time::Duration;
 
 /// Runs a build/helper command.
 ///
@@ -29,8 +29,12 @@ pub async fn run_command_for_target(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    in_own_group(&mut cmd);
 
     let mut child = cmd.spawn()?;
+    // If ran stops waiting (a shutdown signal arrives mid-build), the build and
+    // everything it started stop too instead of running on unattended.
+    let mut abandoned = StopGroupOnDrop(child.id());
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
@@ -65,6 +69,7 @@ pub async fn run_command_for_target(
     });
 
     let status = child.wait().await?;
+    abandoned.0 = None;
     let _ = out_task.await;
     let _ = err_task.await;
 
@@ -229,6 +234,9 @@ pub struct LaunchSpec {
 struct ManagedEntry {
     spec: LaunchSpec,
     child: Option<Child>,
+    /// The launched process's group, which outlives the process itself when the process
+    /// exits on its own but leaves children behind.
+    group: Option<u32>,
     intentional_stop: bool,
 }
 
@@ -284,6 +292,7 @@ impl ProcessSupervisor {
             .envs(&spec.env)
             .kill_on_drop(true)
             .stdin(Stdio::null());
+        in_own_group(&mut cmd);
 
         if spec.quiet {
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
@@ -309,6 +318,7 @@ impl ProcessSupervisor {
             ManagedEntry {
                 spec,
                 child: Some(child),
+                group: (pid > 1).then_some(pid),
                 intentional_stop: false,
             },
         );
@@ -341,6 +351,7 @@ impl ProcessSupervisor {
                 entry.child = None;
                 drop(map);
                 log_line(&tag, Tone::Yellow, exit_message(pid, status));
+                forget_group_once_empty(&entries, &tag, pid).await;
                 return;
             }
         });
@@ -380,45 +391,143 @@ impl ProcessSupervisor {
                 return;
             };
             entry.intentional_stop = true;
-            entry.child.take()
+            (entry.child.take(), entry.group.take())
         };
 
-        if let Some(mut child) = child {
-            terminate_child(&mut child).await;
-        }
+        terminate(child.0, child.1).await;
     }
 
     pub async fn stop_all(&self) {
-        let children: Vec<Child> = {
+        let running: Vec<(Option<Child>, Option<u32>)> = {
             let mut map = self.entries.lock().await;
-            let mut list = Vec::new();
-            for entry in map.values_mut() {
-                entry.intentional_stop = true;
-                if let Some(child) = entry.child.take() {
-                    list.push(child);
-                }
-            }
-            list
+            map.values_mut()
+                .map(|entry| {
+                    entry.intentional_stop = true;
+                    (entry.child.take(), entry.group.take())
+                })
+                .collect()
         };
 
-        for mut child in children {
-            terminate_child(&mut child).await;
+        for (child, group) in running {
+            terminate(child, group).await;
         }
     }
 }
 
-async fn terminate_child(child: &mut Child) {
+/// After a launched process exits on its own, keeps its group (and any children still in
+/// it) stoppable until the group is empty, then forgets it: an empty group's ID can be
+/// handed to an unrelated process, which a later stop must never signal.
+async fn forget_group_once_empty(
+    entries: &Mutex<BTreeMap<String, ManagedEntry>>,
+    target_id: &str,
+    group: u32,
+) {
+    loop {
+        #[cfg(unix)]
+        let empty = !group_alive(group);
+        #[cfg(not(unix))]
+        let empty = true;
+        {
+            let mut map = entries.lock().await;
+            let Some(entry) = map.get_mut(target_id) else {
+                return;
+            };
+            if entry.group != Some(group) {
+                return;
+            }
+            if empty {
+                entry.group = None;
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// How long a stopped process gets to exit after `SIGTERM` before it is killed.
+const STOP_GRACE: Duration = Duration::from_millis(2500);
+
+/// Starts the command in a process group of its own, so ran can stop everything it
+/// starts (`pnpm dev` → `vite`, `mvn spring-boot:run` → the forked JVM) and not
+/// just the shell in front of it.
+fn in_own_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+/// Sends `signal` to every process in the group led by `group`.
+#[cfg(unix)]
+fn signal_group(group: u32, signal: libc::c_int) -> bool {
+    let Ok(group) = libc::pid_t::try_from(group) else {
+        return false;
+    };
+    // Group 0 or 1 would mean ran's own group or every process: never signal those.
+    if group <= 1 {
+        return false;
+    }
+    // SAFETY: kill(2) takes plain integers and touches no memory; a negative pid
+    // addresses the process group, which was checked above not to be 0 or -1.
+    unsafe { libc::kill(-group, signal) == 0 }
+}
+
+/// Whether any process is left in the group led by `group`.
+#[cfg(unix)]
+fn group_alive(group: u32) -> bool {
+    signal_group(group, 0)
+}
+
+/// Stops a process group when dropped while armed (`Some(group)`): disarm by setting `None`.
+struct StopGroupOnDrop(Option<u32>);
+
+impl Drop for StopGroupOnDrop {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.0.take() {
+            if !signal_group(group, libc::SIGTERM) {
+                return;
+            }
+            let deadline = std::time::Instant::now() + STOP_GRACE;
+            while group_alive(group) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            signal_group(group, libc::SIGKILL);
+        }
+    }
+}
+
+/// Stops a supervised process and everything in its process group: `SIGTERM` first,
+/// then `SIGKILL` for whatever is still there after the grace period.
+async fn terminate(mut child: Option<Child>, group: Option<u32>) {
+    let deadline = tokio::time::Instant::now() + STOP_GRACE;
+
+    #[cfg(unix)]
+    if let Some(group) = group {
+        signal_group(group, libc::SIGTERM);
+        if let Some(child) = child.as_mut() {
+            let _ = tokio::time::timeout_at(deadline, child.wait()).await;
+        }
+        while group_alive(group) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        signal_group(group, libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    let _ = group;
+
+    let Some(child) = child.as_mut() else {
+        return;
+    };
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-
     if let Some(pid) = child.id() {
         let _ = std::process::Command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .status();
     }
-
-    if timeout(Duration::from_millis(2500), child.wait())
+    if tokio::time::timeout_at(deadline, child.wait())
         .await
         .is_err()
     {
@@ -487,5 +596,124 @@ mod exit_tests {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert!(!supervisor.is_running("app").await);
         assert_eq!(supervisor.managed_ids().await, ["app"]);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod process_group_tests {
+    use super::*;
+
+    /// A supervised `sh` that starts `sleep` in the background and writes its pid.
+    fn spec_with_background_sleep(pid_file: &Path, then: &str) -> LaunchSpec {
+        LaunchSpec {
+            executable: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                format!("sleep 300 & echo $! > '{}'; {then}", pid_file.display()),
+            ],
+            cwd: std::env::temp_dir(),
+            env: BTreeMap::new(),
+            quiet: true,
+        }
+    }
+
+    async fn read_pid(path: &Path) -> u32 {
+        for _ in 0..100 {
+            if let Ok(raw) = std::fs::read_to_string(path)
+                && let Ok(pid) = raw.trim().parse()
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no pid in {}", path.display());
+    }
+
+    fn alive(pid: u32) -> bool {
+        // SAFETY: kill(2) with signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    #[tokio::test]
+    async fn stopping_a_target_stops_its_background_children() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("sleep.pid");
+        let supervisor = ProcessSupervisor::new();
+        supervisor
+            .launch("svc", spec_with_background_sleep(&pid_file, "wait"))
+            .await
+            .expect("launched");
+        let sleep_pid = read_pid(&pid_file).await;
+        assert!(alive(sleep_pid));
+
+        supervisor.stop("svc").await;
+        assert!(
+            !alive(sleep_pid),
+            "background sleep {sleep_pid} survived stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn relaunching_a_target_stops_the_previous_children() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("sleep.pid");
+        let supervisor = ProcessSupervisor::new();
+        let spec = spec_with_background_sleep(&pid_file, "wait");
+        supervisor
+            .launch("svc", spec.clone())
+            .await
+            .expect("launched");
+        let first = read_pid(&pid_file).await;
+        std::fs::remove_file(&pid_file).expect("clear pid file");
+
+        supervisor.launch("svc", spec).await.expect("relaunched");
+        let second = read_pid(&pid_file).await;
+        assert!(
+            !alive(first),
+            "previous sleep {first} survived the relaunch"
+        );
+        assert!(alive(second));
+        supervisor.stop_all().await;
+        assert!(!alive(second));
+    }
+
+    #[tokio::test]
+    async fn children_left_behind_by_an_exited_process_still_stop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("sleep.pid");
+        let supervisor = ProcessSupervisor::new();
+        supervisor
+            .launch("svc", spec_with_background_sleep(&pid_file, "exit 0"))
+            .await
+            .expect("launched");
+        let sleep_pid = read_pid(&pid_file).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(
+            !supervisor.is_running("svc").await,
+            "the shell itself has exited"
+        );
+        assert!(alive(sleep_pid));
+
+        supervisor.stop_all().await;
+        assert!(
+            !alive(sleep_pid),
+            "orphaned sleep {sleep_pid} survived stop_all"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_build_stops_with_its_children() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("sleep.pid");
+        let script = format!("sleep 300 & echo $! > '{}'; wait", pid_file.display());
+        let env = BTreeMap::new();
+        let build = run_shell_for_target("build", &script, dir.path(), &env, false);
+        let finished = tokio::time::timeout(Duration::from_millis(500), build).await;
+        assert!(finished.is_err(), "the build should still be running");
+        let sleep_pid = read_pid(&pid_file).await;
+        assert!(
+            !alive(sleep_pid),
+            "abandoned build left {sleep_pid} running"
+        );
     }
 }
