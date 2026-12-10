@@ -69,6 +69,32 @@ cargo run -p my-dev -- -v
 
 See [examples/nora/ran.toml](examples/nora/ran.toml) for a complete macOS App + Rust Runtime + Swift CLI configuration.
 
+## Long-Running Servers
+
+A `command` target with `run` is supervised: ran starts it, shows its output, restarts it from its hotkey, and stops it, with everything it started, on Ctrl+C.
+
+By default (`restart = "on-change"`) a change to its watched files rebuilds and restarts it. Servers that reload themselves should keep running instead, so set `restart = "never"`. A change then runs `build` only; the server is started again only if it is no longer running, and its hotkey still restarts it.
+
+```toml
+# Vite / tsx --watch / uvicorn --reload: ran only supervises; no watch needed.
+[targets.web]
+uses = "command"
+run = "pnpm --filter web dev"
+restart = "never"
+hotkey = "w"
+
+# Spring Boot devtools: recompile on change, devtools reloads the running JVM.
+[targets.api]
+uses = "command"
+watch = ["servers/api/src/**"]
+build = "mvn -q -f servers/api compile"
+run = "mvn -f servers/api spring-boot:run"
+restart = "never"
+hotkey = "a"
+```
+
+A failed incremental build leaves the running server untouched.
+
 ## Writing an External Plugin (Any Language)
 
 Declare any executable under `[plugins.<name>]` in `ran.toml`:

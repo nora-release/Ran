@@ -368,6 +368,16 @@ impl ProcessSupervisor {
         matches!(child.try_wait(), Ok(None))
     }
 
+    /// The process ID of the target's process, while it is running.
+    pub async fn running_pid(&self, target_id: &str) -> Option<u32> {
+        let mut map = self.entries.lock().await;
+        let child = map.get_mut(target_id)?.child.as_mut()?;
+        match child.try_wait() {
+            Ok(None) => child.id(),
+            _ => None,
+        }
+    }
+
     pub async fn relaunch_last(&self, target_id: &str) -> Result<Option<u32>> {
         let spec = {
             let map = self.entries.lock().await;
