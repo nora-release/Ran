@@ -1,5 +1,3 @@
-use std::process::Command;
-
 /// Resolves the macOS signing identity once per `ran` session so repeated builds
 /// never re-poll Keychain or drop TCC (Screen Recording / Accessibility) grants.
 pub fn resolve_debug_sign_identity() -> String {
@@ -19,7 +17,7 @@ pub fn resolve_debug_sign_identity() -> String {
     #[cfg(target_os = "macos")]
     {
         for attempt in 0..3 {
-            if let Ok(output) = Command::new("security")
+            if let Ok(output) = std::process::Command::new("security")
                 .args(["find-identity", "-v", "-p", "codesigning"])
                 .output()
                 && output.status.success()
