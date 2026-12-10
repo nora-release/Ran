@@ -420,7 +420,8 @@ impl DevPlugin for RustHotswapPlugin {
     }
 }
 
-#[cfg(test)]
+// Retiring helpers signals them (USR2) and finds them with pgrep: Unix only.
+#[cfg(all(test, unix))]
 mod retire_tests {
     use super::RetirePlan;
     use std::process::{Child, Command, Stdio};
