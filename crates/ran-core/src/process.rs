@@ -127,8 +127,15 @@ fn find_matching_pids(match_prefix: &str, keep_substring: Option<&str>) -> Vec<u
 /// The process ID and command line of each process whose command line contains
 /// `match_prefix`, leaving out this process and any matching `keep_substring`.
 pub fn matching_processes(match_prefix: &str, keep_substring: Option<&str>) -> Vec<(u32, String)> {
+    // `-l` lists the full command line with `-f` on macOS/BSD, but only the process
+    // name on Linux, where `-a` lists the command line (and means something else on BSD).
+    let list_flag = if cfg!(target_os = "linux") {
+        "-fa"
+    } else {
+        "-fl"
+    };
     let output = match std::process::Command::new("pgrep")
-        .args(["-fl", match_prefix])
+        .args([list_flag, match_prefix])
         .output()
     {
         Ok(out) if out.status.success() => out,
