@@ -103,11 +103,16 @@ run = "echo $$ >> pids; exec sleep 60"
 }
 
 fn alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    // A killed process stays a zombie until its parent (often launchd or init, for an
+    // orphan) reaps it, and `kill -0` still finds zombies: they count as gone here.
+    std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|out| {
+            let stat = String::from_utf8_lossy(&out.stdout);
+            let stat = stat.trim();
+            !stat.is_empty() && !stat.starts_with('Z')
+        })
 }
 
 async fn stop(tx: mpsc::UnboundedSender<ControlCommand>, task: tokio::task::JoinHandle<()>) {
