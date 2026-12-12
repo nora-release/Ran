@@ -213,8 +213,8 @@ Versions are bumped with [bumpr](https://github.com/elonehoo/bumpr) (`cargo inst
 
 ```bash
 bumpr patch --dry-run       # preview: Cargo.toml, Cargo.lock and the README versions
-make release                # checks, then bumpr patch --push: commit, tag v<version>, push
-make release VERSION=minor  # or major, or an exact version such as 0.1.0
+make release                # checks, asks which version, then commits, tags v<version> and pushes
+make release VERSION=patch  # skip the question: patch, minor, major or an exact version like 0.1.0
 ```
 
 `make release` runs fmt, clippy and the tests first, and only releases from a clean `main` that matches `origin/main`.
