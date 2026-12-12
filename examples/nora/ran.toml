@@ -21,7 +21,6 @@ watch = [
   "packages/runtime/**",
   "packages/plugins/**",
 ]
-hotkey = "r"
 
 [targets.macos]
 uses = "xcode-macos"
@@ -51,7 +50,6 @@ watch = [
 ]
 env = { NORA_DEV_RUNTIME_HOST = "${targets.runtime.artifact}" }
 build_env = { NORA_INCREMENTAL = "1", NORA_DEV_SKIP_RUST = "1", NORA_DEV_SKIP_CLI = "1", NORA_DEV_QUIET_XCODE = "1" }
-hotkey = "b"
 
 [targets.cli]
 uses = "swift-cli"
@@ -69,4 +67,3 @@ watch = [
   "cli/Sources/**",
   "cli/Support/**",
 ]
-hotkey = "l"

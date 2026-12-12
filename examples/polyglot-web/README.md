@@ -60,7 +60,6 @@ uses = "command"
 run = "pnpm --filter web dev"
 restart = "never"                         # never restart it because files changed
 ready = { http = "http://127.0.0.1:5173/" }
-hotkey = "w"
 ```
 
 **A compiled server that reloads compiled output** (Spring Boot devtools, Quarkus, a Go/Rust binary under a file-watching runner): ran recompiles on change, and the running process picks up the result.

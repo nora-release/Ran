@@ -54,7 +54,7 @@ struct PendingChanges {
     files_by_target: BTreeMap<String, BTreeSet<String>>,
     flags_by_target: BTreeMap<String, BTreeMap<String, String>>,
     summary_files: Vec<String>,
-    /// Targets rebuilt from a hotkey: these restart even with `restart = "never"`.
+    /// Targets reloaded by hand: these restart even with `restart = "never"`.
     manual: BTreeSet<String>,
 }
 
@@ -211,19 +211,6 @@ impl RanSession {
             supervisor,
             artifacts,
         })
-    }
-
-    pub fn hotkeys(&self) -> Vec<(char, String)> {
-        let mut keys = Vec::new();
-        for id in self.graph.active_targets() {
-            if let Some(target) = self.targets.get(id)
-                && let Some(hk) = &target.config.hotkey
-                && let Some(ch) = hk.chars().next()
-            {
-                keys.push((ch, id.clone()));
-            }
-        }
-        keys
     }
 
     /// The targets this session runs, in startup order.
@@ -631,17 +618,7 @@ impl RanSession {
         if crate::log::log_sink_active() {
             return;
         }
-        let mut keys: Vec<String> = self
-            .hotkeys()
-            .into_iter()
-            .map(|(ch, id)| {
-                format!(
-                    "{} {}",
-                    paint(Tone::Bold, &ch.to_string()),
-                    paint(Tone::Dim, &id)
-                )
-            })
-            .collect();
+        let mut keys: Vec<String> = Vec::new();
         keys.push(format!(
             "{} {}",
             paint(Tone::Bold, "f"),
