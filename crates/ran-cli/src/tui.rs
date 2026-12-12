@@ -1,6 +1,9 @@
-//! Full-screen log viewer: one tab with everything, plus one tab per target.
+//! Full-screen log viewer: a sidebar lists one tab with everything, plus one tab per target.
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -95,6 +98,9 @@ struct State {
     tag_width: usize,
     /// Rows of the log area at the last draw, for page-sized scrolling.
     page: usize,
+    /// Where the sidebar and the log area were at the last draw, for mouse hits.
+    sidebar: Rect,
+    body: Rect,
     shutting_down: bool,
 }
 
@@ -115,6 +121,8 @@ impl State {
             active: 0,
             tag_width,
             page: 10,
+            sidebar: Rect::default(),
+            body: Rect::default(),
             shutting_down: false,
         }
     }
@@ -196,7 +204,6 @@ pub struct Tui {
 impl Tui {
     pub fn start(
         targets: &[String],
-        hotkeys: Vec<(char, String)>,
         tx: mpsc::UnboundedSender<ControlCommand>,
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
@@ -208,7 +215,7 @@ impl Tui {
         install_panic_hook();
         enable_raw_mode()?;
         let mut stdout = std::io::stdout();
-        if let Err(err) = execute!(stdout, EnterAlternateScreen) {
+        if let Err(err) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
             let _ = disable_raw_mode();
             return Err(err);
         }
@@ -227,7 +234,7 @@ impl Tui {
         })));
 
         let ui_shared = Arc::clone(&shared);
-        let thread = std::thread::spawn(move || ui_loop(terminal, &ui_shared, &hotkeys, &tx));
+        let thread = std::thread::spawn(move || ui_loop(terminal, &ui_shared, &tx));
 
         Ok(Self {
             shared,
@@ -275,6 +282,7 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
     let _ = execute!(
         std::io::stdout(),
+        DisableMouseCapture,
         LeaveAlternateScreen,
         crossterm::cursor::Show
     );
@@ -305,19 +313,23 @@ fn plain_line(record: &Record, tag_width: usize) -> String {
 fn ui_loop(
     mut terminal: Terminal<CrosstermBackend<Stdout>>,
     shared: &Shared,
-    hotkeys: &[(char, String)],
     tx: &mpsc::UnboundedSender<ControlCommand>,
 ) {
     while !shared.stop.load(Ordering::Acquire) {
         if shared.dirty.swap(false, Ordering::AcqRel) {
             let mut state = shared.lock();
-            let _ = terminal.draw(|frame| draw(frame, &mut state, hotkeys));
+            let _ = terminal.draw(|frame| draw(frame, &mut state));
         }
         match event::poll(Duration::from_millis(50)) {
             Ok(true) => match event::read() {
                 Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                    on_key(key, &mut shared.lock(), hotkeys, tx);
+                    on_key(key, &mut shared.lock(), tx);
                     shared.dirty.store(true, Ordering::Release);
+                }
+                Ok(Event::Mouse(mouse)) => {
+                    if on_mouse(mouse, &mut shared.lock()) {
+                        shared.dirty.store(true, Ordering::Release);
+                    }
                 }
                 Ok(Event::Resize(..)) => shared.dirty.store(true, Ordering::Release),
                 _ => {}
@@ -328,12 +340,7 @@ fn ui_loop(
     }
 }
 
-fn on_key(
-    key: KeyEvent,
-    state: &mut State,
-    hotkeys: &[(char, String)],
-    tx: &mpsc::UnboundedSender<ControlCommand>,
-) {
+fn on_key(key: KeyEvent, state: &mut State, tx: &mpsc::UnboundedSender<ControlCommand>) {
     let count = state.tabs.len();
     let page = state.page.max(2) as isize - 1;
     let active = state.active;
@@ -349,33 +356,92 @@ fn on_key(
         KeyCode::PageDown => state.tabs[active].scroll_by(-page),
         KeyCode::Home => state.tabs[active].scroll_by(isize::MAX),
         KeyCode::End => state.tabs[active].scroll = 0,
-        KeyCode::Char(ch) => {
-            if let Some((_, target)) = hotkeys.iter().find(|(k, _)| *k == ch) {
-                let _ = tx.send(ControlCommand::TriggerTargets {
-                    targets: vec![target.clone()],
-                    reason: format!("manual rebuild ({target})"),
+        KeyCode::Char(ch) => match ch {
+            'r' => reload_active(state, tx),
+            'q' => shut_down(state, tx),
+            'c' => {
+                let _ = tx.send(ControlCommand::ClearScreen);
+            }
+            'o' => {
+                let _ = tx.send(ControlCommand::RelaunchApps);
+            }
+            'f' => {
+                let _ = tx.send(ControlCommand::TriggerAll {
+                    reason: "manual full rebuild".to_string(),
                 });
-                return;
             }
-            match ch {
-                'q' => shut_down(state, tx),
-                'c' => {
-                    let _ = tx.send(ControlCommand::ClearScreen);
-                }
-                'o' => {
-                    let _ = tx.send(ControlCommand::RelaunchApps);
-                }
-                'f' => {
-                    let _ = tx.send(ControlCommand::TriggerAll {
-                        reason: "manual full rebuild".to_string(),
-                    });
-                }
-                digit @ '0'..='9' => state.select(digit as usize - '0' as usize),
-                _ => {}
-            }
-        }
+            digit @ '0'..='9' => state.select(digit as usize - '0' as usize),
+            _ => {}
+        },
         _ => {}
     }
+}
+
+/// Rebuilds and restarts the target of the active tab, or every target from the `all` tab.
+fn reload_active(state: &State, tx: &mpsc::UnboundedSender<ControlCommand>) {
+    let command = match &state.tabs[state.active].target {
+        Some(target) => ControlCommand::TriggerTargets {
+            targets: vec![target.clone()],
+            reason: format!("manual reload ({target})"),
+        },
+        None => ControlCommand::TriggerAll {
+            reason: "manual reload (all)".to_string(),
+        },
+    };
+    let _ = tx.send(command);
+}
+
+/// Lines the log moves per wheel notch.
+const WHEEL_LINES: isize = 3;
+
+/// Wheel over the logs scrolls them, wheel over the sidebar steps through the tabs, and a
+/// click on a tab selects it. Returns whether anything changed.
+fn on_mouse(mouse: MouseEvent, state: &mut State) -> bool {
+    let (column, row) = (mouse.column, mouse.row);
+    let in_sidebar = contains(state.sidebar, column, row);
+    let active = state.active;
+    let count = state.tabs.len();
+    match mouse.kind {
+        MouseEventKind::ScrollUp if in_sidebar => state.select(active.saturating_sub(1)),
+        MouseEventKind::ScrollDown if in_sidebar => state.select((active + 1).min(count - 1)),
+        MouseEventKind::ScrollUp if contains(state.body, column, row) => {
+            state.tabs[active].scroll_by(WHEEL_LINES);
+        }
+        MouseEventKind::ScrollDown if contains(state.body, column, row) => {
+            state.tabs[active].scroll_by(-WHEEL_LINES);
+        }
+        MouseEventKind::Down(MouseButton::Left) if in_sidebar => match tab_at(state, row) {
+            Some(index) => state.select(index),
+            None => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
+fn contains(area: Rect, column: u16, row: u16) -> bool {
+    column >= area.x && column < area.right() && row >= area.y && row < area.bottom()
+}
+
+/// Rows above the tab list in the sidebar: the title and a blank row.
+const SIDEBAR_HEAD: usize = 2;
+
+/// First tab shown in a sidebar with room for `room` tabs, so the active one is visible.
+fn sidebar_first(state: &State, room: usize) -> usize {
+    (state.active + 1)
+        .saturating_sub(room)
+        .min(state.tabs.len().saturating_sub(room))
+}
+
+/// The tab drawn on screen row `row` of the sidebar, if any.
+fn tab_at(state: &State, row: u16) -> Option<usize> {
+    let offset = usize::from(row.checked_sub(state.sidebar.y)?).checked_sub(SIDEBAR_HEAD)?;
+    let room = usize::from(state.sidebar.height).saturating_sub(SIDEBAR_HEAD);
+    if offset >= room {
+        return None;
+    }
+    let index = sidebar_first(state, room) + offset;
+    (index < state.tabs.len()).then_some(index)
 }
 
 fn shut_down(state: &mut State, tx: &mpsc::UnboundedSender<ControlCommand>) {
@@ -383,58 +449,182 @@ fn shut_down(state: &mut State, tx: &mpsc::UnboundedSender<ControlCommand>) {
     let _ = tx.send(ControlCommand::Shutdown);
 }
 
-fn draw(frame: &mut ratatui::Frame<'_>, state: &mut State, hotkeys: &[(char, String)]) {
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
-    ])
-    .areas(frame.area());
+/// Narrowest terminal that still gets a sidebar; below it the logs take the whole width.
+const SIDEBAR_MIN_TERMINAL: u16 = 50;
+/// Bounds of the sidebar width, in columns (the separator not included).
+const SIDEBAR_MIN: usize = 12;
+const SIDEBAR_MAX: usize = 32;
 
-    frame.render_widget(Paragraph::new(tab_bar(state)), header);
+fn draw(frame: &mut ratatui::Frame<'_>, state: &mut State) {
+    let [main, footer] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(frame.area());
+
+    let body = if main.width >= SIDEBAR_MIN_TERMINAL {
+        let width = sidebar_width(state, main.width);
+        let [sidebar, separator, body] = Layout::horizontal([
+            Constraint::Length(width),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(main);
+        state.sidebar = sidebar;
+        frame.render_widget(Paragraph::new(sidebar_rows(state, sidebar)), sidebar);
+        let rule = Style::new().add_modifier(Modifier::DIM);
+        let rows: Vec<Line<'static>> = (0..separator.height)
+            .map(|_| Line::from(Span::styled("│", rule)))
+            .collect();
+        frame.render_widget(Paragraph::new(rows), separator);
+        body
+    } else {
+        let [header, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(main);
+        state.sidebar = Rect::default();
+        frame.render_widget(Paragraph::new(compact_header(state)), header);
+        body
+    };
+
+    state.body = body;
     state.page = usize::from(body.height);
     frame.render_widget(Paragraph::new(log_rows(state, body)), body);
-    frame.render_widget(Paragraph::new(key_bar(state, hotkeys)), footer);
+    frame.render_widget(Paragraph::new(key_bar(state)), footer);
 }
 
-fn tab_bar(state: &State) -> Line<'static> {
+fn tab_name(tab: &Tab) -> &str {
+    tab.target.as_deref().unwrap_or("all")
+}
+
+/// Wide enough for the longest target name, within bounds and at most a third of the screen.
+fn sidebar_width(state: &State, total: u16) -> u16 {
+    // " 0 " before the name, " ● " after it.
+    let longest = state
+        .tabs
+        .iter()
+        .map(|tab| tab_name(tab).chars().count() + 6)
+        .max()
+        .unwrap_or(SIDEBAR_MIN);
+    let cap = (usize::from(total) / 3).max(SIDEBAR_MIN);
+    longest.clamp(SIDEBAR_MIN, SIDEBAR_MAX.min(cap)) as u16
+}
+
+/// Title, blank row, then one row per tab. When the tabs don't fit, the list scrolls so the
+/// active one stays visible.
+fn sidebar_rows(state: &State, area: Rect) -> Vec<Line<'static>> {
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    let mut rows = vec![
+        Line::from(Span::styled(
+            " RAN",
+            Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+        )),
+        Line::raw(""),
+    ];
+    let room = height.saturating_sub(SIDEBAR_HEAD);
+    if room == 0 {
+        rows.truncate(height);
+        return rows;
+    }
+    let count = state.tabs.len();
+    let first = sidebar_first(state, room);
+    let last = (first + room).min(count);
+    let dim = Style::new().add_modifier(Modifier::DIM);
+
+    for index in first..last {
+        let tab = &state.tabs[index];
+        let mut style = if tab.target.is_some() {
+            Style::new().fg(tab.color)
+        } else {
+            Style::new()
+        };
+        if index == state.active {
+            let bg = if tab.target.is_some() {
+                tab.color
+            } else {
+                Color::Gray
+            };
+            style = Style::new()
+                .fg(Color::Black)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD);
+        }
+        let more_above = index == first && first > 0;
+        let more_below = index + 1 == last && last < count;
+        let key = if more_above {
+            "↑".to_string()
+        } else if more_below {
+            "↓".to_string()
+        } else if index <= 9 {
+            index.to_string()
+        } else {
+            " ".to_string()
+        };
+        let (mark, mark_style) = if tab.error {
+            ("●", Style::new().fg(Color::Red))
+        } else if tab.unread {
+            ("•", dim)
+        } else {
+            (" ", Style::new())
+        };
+        // " k name… " padded to fill the row, then the mark in the last column.
+        let label_width = width.saturating_sub(2);
+        let mut label = format!(" {key} ");
+        let room_for_name = label_width.saturating_sub(label.chars().count());
+        label.push_str(&truncate(tab_name(tab), room_for_name));
+        let pad = label_width.saturating_sub(label.chars().count());
+        label.push_str(&" ".repeat(pad));
+        let mark_style = if index == state.active {
+            mark_style.bg(style.bg.unwrap_or(Color::Reset))
+        } else {
+            mark_style
+        };
+        rows.push(Line::from(vec![
+            Span::styled(label, style),
+            Span::styled(mark, mark_style),
+            Span::styled(" ", style),
+        ]));
+    }
+    rows
+}
+
+/// Cuts `name` to `max` characters, ending in an ellipsis when it had to cut.
+fn truncate(name: &str, max: usize) -> String {
+    if name.chars().count() <= max {
+        name.to_string()
+    } else if max == 0 {
+        String::new()
+    } else {
+        let mut cut: String = name.chars().take(max - 1).collect();
+        cut.push('…');
+        cut
+    }
+}
+
+/// On a terminal too narrow for the sidebar: just the active tab and where it sits.
+fn compact_header(state: &State) -> Line<'static> {
+    let tab = &state.tabs[state.active];
+    let style = if tab.target.is_some() {
+        Style::new().fg(tab.color).add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().add_modifier(Modifier::BOLD)
+    };
     let mut spans = vec![
         Span::styled(
             " RAN ",
             Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
+        Span::styled(tab_name(tab).to_string(), style),
+        Span::styled(
+            format!("  {}/{}", state.active, state.tabs.len() - 1),
+            Style::new().add_modifier(Modifier::DIM),
+        ),
     ];
-    for (index, tab) in state.tabs.iter().enumerate() {
-        let name = tab.target.as_deref().unwrap_or("all");
-        let label = format!(" {index} {name} ");
-        let style = if index == state.active {
-            Style::new()
-                .fg(Color::Black)
-                .bg(if tab.target.is_some() {
-                    tab.color
-                } else {
-                    Color::Gray
-                })
-                .add_modifier(Modifier::BOLD)
-        } else if tab.target.is_some() {
-            Style::new().fg(tab.color)
-        } else {
-            Style::new()
-        };
-        spans.push(Span::styled(label, style));
-        if tab.error {
-            spans.push(Span::styled("●", Style::new().fg(Color::Red)));
-        } else if tab.unread {
-            spans.push(Span::styled("•", Style::new().add_modifier(Modifier::DIM)));
-        } else {
-            spans.push(Span::raw(" "));
-        }
+    if state.tabs.iter().any(|tab| tab.error) {
+        spans.push(Span::styled("  ●", Style::new().fg(Color::Red)));
     }
     Line::from(spans)
 }
 
-fn key_bar(state: &State, hotkeys: &[(char, String)]) -> Line<'static> {
+fn key_bar(state: &State) -> Line<'static> {
     let dim = Style::new().add_modifier(Modifier::DIM);
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let mut spans = vec![Span::raw(" ")];
@@ -451,16 +641,15 @@ fn key_bar(state: &State, hotkeys: &[(char, String)]) -> Line<'static> {
         spans.push(Span::styled("  │  ", dim));
     }
     let mut keys: Vec<(String, String)> = vec![
-        ("←/→".into(), "tabs".into()),
+        ("Tab/⇧Tab".into(), "targets".into()),
         ("↑/↓".into(), "scroll".into()),
     ];
-    keys.extend(hotkeys.iter().map(|(k, id)| (k.to_string(), id.clone())));
-    for (k, what) in [
-        ("f", "full"),
-        ("o", "reopen"),
-        ("c", "clear"),
-        ("q", "quit"),
-    ] {
+    let reload = match &state.tabs[state.active].target {
+        Some(target) => format!("reload {target}"),
+        None => "reload all".to_string(),
+    };
+    keys.push(("r".into(), reload));
+    for (k, what) in [("o", "reopen"), ("c", "clear"), ("q", "quit")] {
         keys.push((k.into(), what.into()));
     }
     for (index, (key, what)) in keys.into_iter().enumerate() {
@@ -747,5 +936,106 @@ mod tests {
         let rows = log_rows(&state, Rect::new(0, 0, 80, 2));
         let texts: Vec<String> = rows.iter().map(text_of).collect();
         assert!(texts[1].ends_with("line 6"), "{texts:?}");
+    }
+    #[test]
+    fn sidebar_scrolls_to_keep_the_active_tab_visible() {
+        let targets: Vec<String> = (0..20).map(|n| format!("service-{n}")).collect();
+        let mut state = State::new(&targets);
+        // Title and blank row leave 5 rows for tabs.
+        let area = Rect::new(0, 0, 20, 7);
+        let texts = |state: &State| -> Vec<String> {
+            sidebar_rows(state, area).iter().map(text_of).collect()
+        };
+        let rows = texts(&state);
+        assert_eq!(rows.len(), 7);
+        assert!(rows[2].contains("all"), "{rows:?}");
+        assert!(rows[6].starts_with(" ↓"), "{rows:?}");
+
+        state.select(15);
+        let rows = texts(&state);
+        assert!(rows[6].contains("service-14"), "{rows:?}");
+        assert!(rows[2].starts_with(" ↑"), "{rows:?}");
+        assert!(rows.iter().all(|row| row.chars().count() <= 20), "{rows:?}");
+    }
+
+    #[test]
+    fn mouse_clicks_select_tabs_and_wheel_scrolls_logs() {
+        let targets: Vec<String> = (0..20).map(|n| format!("service-{n}")).collect();
+        let mut state = State::new(&targets);
+        state.sidebar = Rect::new(0, 0, 16, 7);
+        state.body = Rect::new(17, 0, 60, 7);
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let click = MouseEventKind::Down(MouseButton::Left);
+
+        // Rows 0 and 1 are the title; row 4 is the third tab.
+        assert!(!on_mouse(mouse(click, 3, 1), &mut state));
+        assert!(on_mouse(mouse(click, 3, 4), &mut state));
+        assert_eq!(state.active, 2);
+
+        // With the list scrolled, clicks map to the tabs actually drawn there.
+        state.select(15);
+        assert!(on_mouse(mouse(click, 3, 2), &mut state));
+        assert_eq!(state.active, 11);
+
+        assert!(on_mouse(
+            mouse(MouseEventKind::ScrollDown, 3, 3),
+            &mut state
+        ));
+        assert_eq!(state.active, 12);
+
+        for n in 0..10 {
+            state.handle(LogEvent::Line {
+                scope: Some("service-10".into()),
+                tone: Tone::Dim,
+                time: None,
+                text: format!("line {n}"),
+            });
+        }
+        assert!(on_mouse(mouse(MouseEventKind::ScrollUp, 30, 3), &mut state));
+        assert_eq!(state.tabs[12].scroll, 0, "empty tab has nothing to scroll");
+        state.select(11);
+        assert!(on_mouse(mouse(MouseEventKind::ScrollUp, 30, 3), &mut state));
+        assert_eq!(state.tabs[11].scroll, 3);
+    }
+
+    #[test]
+    fn r_reloads_the_active_target_or_everything_from_all() {
+        let mut state = State::new(&["api".to_string(), "runtime".to_string()]);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let press = |state: &mut State, ch| {
+            on_key(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                state,
+                &tx,
+            );
+        };
+
+        press(&mut state, 'r');
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ControlCommand::TriggerAll { .. })
+        ));
+
+        state.select(1);
+        press(&mut state, 'r');
+        match rx.try_recv() {
+            Ok(ControlCommand::TriggerTargets { targets, .. }) => assert_eq!(targets, ["api"]),
+            _ => panic!("expected a reload of api"),
+        }
+
+        // Other letters do nothing.
+        press(&mut state, 'a');
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn long_names_are_cut_with_an_ellipsis() {
+        assert_eq!(truncate("frontend-gateway", 8), "fronten…");
+        assert_eq!(truncate("api", 8), "api");
     }
 }

@@ -163,7 +163,7 @@ pub enum RestartPolicy {
     OnChange,
     /// Rebuild only and leave a running process alone, for servers that reload
     /// themselves (Vite, `uvicorn --reload`, Spring Boot devtools). The process is
-    /// still started when it is not running, and its hotkey still restarts it.
+    /// still started when it is not running, and pressing `r` in its tab still restarts it.
     Never,
 }
 
@@ -199,9 +199,6 @@ pub struct TargetConfig {
     /// When set, the target counts as started (and its dependents start) only once this passes.
     #[serde(default)]
     pub ready: Option<ReadyProbe>,
-    /// Optional single-character interactive hotkey in the `ran` console.
-    #[serde(default)]
-    pub hotkey: Option<String>,
     /// Lines a supervised app or daemon prints that the console leaves out: any
     /// line containing one of these strings, such as a system framework's noise.
     #[serde(default)]
@@ -252,11 +249,10 @@ impl RanConfig {
             ));
         }
         for (id, target) in &self.targets {
-            if let Some(hotkey) = &target.hotkey
-                && hotkey.chars().count() != 1
-            {
+            if target.options.contains_key("hotkey") {
                 return Err(RanError::InvalidConfig(format!(
-                    "target '{id}' hotkey must be a single character, got '{hotkey}'"
+                    "target '{id}': `hotkey` is no longer supported; delete it and press `r` \
+                     in the target's tab of the log viewer to reload it"
                 )));
             }
             if let Some(ready) = &target.ready {
@@ -347,6 +343,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_leftover_hotkey_is_rejected_with_a_hint() {
+        let raw = r#"
+version = 1
+
+[targets.web]
+uses = "command"
+run = "pnpm dev"
+hotkey = "w"
+"#;
+        let err = RanConfig::parse(raw, Path::new("ran.toml")).unwrap_err();
+        assert!(err.to_string().contains("press `r`"), "{err}");
+    }
+
+    #[test]
     fn parses_valid_config_and_interpolates_placeholders() {
         let raw = r#"
 version = 1
@@ -355,7 +365,6 @@ version = 1
 uses = "rust-hotswap"
 package = "demo-bridge"
 watch = ["packages/runtime/**"]
-hotkey = "r"
 
 [targets.macos]
 uses = "xcode-macos"
