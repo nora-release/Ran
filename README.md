@@ -108,9 +108,9 @@ cargo run -p my-dev -- -v
 
 ## Long-Running Servers
 
-A `command` target with `run` is supervised: ran starts it, shows its output, restarts it from its hotkey, and stops it, with everything it started, on Ctrl+C.
+A `command` target with `run` is supervised: ran starts it, shows its output, restarts it when you press `r` in its tab, and stops it, with everything it started, on Ctrl+C.
 
-By default (`restart = "on-change"`) a change to its watched files rebuilds and restarts it. Servers that reload themselves should keep running instead, so set `restart = "never"`. A change then runs `build` only; the server is started again only if it is no longer running, and its hotkey still restarts it.
+By default (`restart = "on-change"`) a change to its watched files rebuilds and restarts it. Servers that reload themselves should keep running instead, so set `restart = "never"`. A change then runs `build` only; the server is started again only if it is no longer running, and pressing `r` in its tab still restarts it.
 
 ```toml
 # Vite / tsx --watch / uvicorn --reload: ran only supervises; no watch needed.
@@ -118,7 +118,6 @@ By default (`restart = "on-change"`) a change to its watched files rebuilds and 
 uses = "command"
 run = "pnpm --filter web dev"
 restart = "never"
-hotkey = "w"
 
 # Spring Boot devtools: recompile on change, devtools reloads the running JVM.
 [targets.api]
@@ -127,22 +126,24 @@ watch = ["servers/api/src/**"]
 build = "mvn -q -f servers/api compile"
 run = "mvn -f servers/api spring-boot:run"
 restart = "never"
-hotkey = "a"
 ```
 
 A failed incremental build leaves the running server untouched.
 
 ### Log Viewer
 
-In an interactive terminal, ran opens a full-screen log viewer. The `all` tab shows every line, each tagged with its target in its own color; the other tabs show one target each, so the output of several servers never mixes.
+In an interactive terminal, ran opens a full-screen log viewer with a sidebar of tabs on the left. The `all` tab shows every line, each tagged with its target in its own color; the other tabs show one target each, so the output of several servers never mixes. When there are more targets than rows, the sidebar scrolls to keep the selected tab in view; in a terminal narrower than 50 columns the sidebar folds into a one-line header.
 
 | Key | Action |
 | --- | --- |
 | `←` / `→`, `Tab` / `Shift+Tab`, `0`–`9` | switch tab |
 | `↑` / `↓`, `PgUp` / `PgDn`, `Home` / `End` | scroll back; `End` follows new output again |
-| target hotkeys, `f`, `o`, `c`, `q` | rebuild a target, rebuild all, reopen apps, clear, quit |
+| `r` | reload: rebuild and restart the target of the current tab, or every target from `all` |
+| `o`, `c`, `q` | reopen apps, clear, quit |
+| mouse: click a tab, wheel over the sidebar | switch tab |
+| mouse: wheel over the logs | scroll back |
 
-A dot on a tab marks new lines since you last looked at it, a red dot an error. If the first build fails, the viewer closes and its latest lines are printed to the terminal. Pass `--no-tui` (or pipe the output) to print logs inline instead.
+A dot next to a tab marks new lines since you last looked at it, a red dot an error. If the first build fails, the viewer closes and its latest lines are printed to the terminal. Pass `--no-tui` (or pipe the output) to print logs inline instead. Without the viewer there are no tabs: `f` rebuilds every target, and `o`, `c`, `q` work as above. Because the viewer captures the mouse, hold `Shift` while dragging to select text (`Option` in iTerm2).
 
 ### Readiness
 
@@ -177,7 +178,7 @@ Each probe sets exactly one of:
 - `tcp`: a `host:port` that accepts connections
 - `log`: text that appears in the target's output
 
-`timeout_ms` (default 60000) bounds the wait and `interval_ms` (default 250) spaces the attempts. When the probe times out, or the process exits before it passes, the target fails and its dependents are not started. A restart from a hotkey or a watched change runs the probe again.
+`timeout_ms` (default 60000) bounds the wait and `interval_ms` (default 250) spaces the attempts. When the probe times out, or the process exits before it passes, the target fails and its dependents are not started. A manual reload or a watched change runs the probe again.
 
 ### Shell and Platforms
 
@@ -188,7 +189,7 @@ Each probe sets exactly one of:
 shell = ["pwsh", "-NoProfile", "-Command"]   # or ["bash", "-c"]
 ```
 
-Each command runs in a process group of its own on Unix, or a Job Object on Windows. Stopping a target, restarting it from its hotkey, or quitting ran (Ctrl+C, closing the terminal, `SIGTERM`/`SIGHUP`) stops everything the command started, not just the shell in front of it. On Windows, the Job Object also takes the processes down if ran itself is killed.
+Each command runs in a process group of its own on Unix, or a Job Object on Windows. Stopping a target, reloading it with `r`, or quitting ran (Ctrl+C, closing the terminal, `SIGTERM`/`SIGHUP`) stops everything the command started, not just the shell in front of it. On Windows, the Job Object also takes the processes down if ran itself is killed.
 
 ## Writing an External Plugin (Any Language)
 

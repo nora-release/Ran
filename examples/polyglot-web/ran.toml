@@ -17,7 +17,6 @@ build = "mvn -q -o compile || mvn -q compile"
 run = "mvn -q spring-boot:run"
 restart = "never"
 ready = { http = "http://127.0.0.1:8080/actuator/health", timeout_ms = 180000 }
-hotkey = "a"
 
 # Python dependencies: synced at startup and again when pyproject.toml changes.
 # uvicorn --reload watches only .py files, so it never reinstalls packages itself.
@@ -36,7 +35,6 @@ cwd = "services/worker"
 run = "uv run uvicorn app:app --reload --host 127.0.0.1 --port 8000"
 restart = "never"
 ready = { log = "Application startup complete", timeout_ms = 120000 }
-hotkey = "p"
 
 # Node: `node --watch` restarts itself. It starts once the API and worker serve.
 [targets.gateway]
@@ -46,7 +44,6 @@ cwd = "services/gateway"
 run = "node --watch src/index.js"
 restart = "never"
 ready = { http = "http://127.0.0.1:3000/health" }
-hotkey = "g"
 
 # JS dependencies: installed at startup and again when a manifest changes.
 [targets.deps]
@@ -62,7 +59,6 @@ depends_on = ["deps", "gateway"]
 run = "pnpm --filter web dev"
 restart = "never"
 ready = { http = "http://127.0.0.1:5173/" }
-hotkey = "w"
 
 [targets.admin]
 uses = "command"
@@ -70,4 +66,3 @@ depends_on = ["deps", "gateway"]
 run = "pnpm --filter admin dev"
 restart = "never"
 ready = { http = "http://127.0.0.1:5174/" }
-hotkey = "d"

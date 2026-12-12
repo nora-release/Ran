@@ -232,7 +232,6 @@ package = "my-bridge"
 binary_name = "my-runtime-host"
 launcher = "bridge/launcher.c"
 watch = ["Cargo.toml", "crates/**"]
-hotkey = "r"
 
 [targets.macos]
 uses = "xcode-macos"
@@ -242,7 +241,6 @@ scheme = "App"
 configuration = "UnsignedDebug"
 watch = ["macos/App/**"]
 env = { DEV_RUNTIME_HOST = "${targets.runtime.artifact}" }
-hotkey = "b"
 "#;
 
     std::fs::write(&dst, starter)?;
@@ -285,12 +283,11 @@ async fn run_dev(cli: Cli, registry: PluginRegistry) -> ran_core::Result<i32> {
     }
 
     let (control_tx, control_rx) = mpsc::unbounded_channel();
-    let hotkeys = session.hotkeys();
 
     // Enter raw mode only after initial build waves finish, with CRLF-safe printing enabled.
     let _raw_guard = RawModeGuard::enter();
     if _raw_guard.is_some() {
-        spawn_keyboard_loop(control_tx, hotkeys);
+        spawn_keyboard_loop(control_tx);
     }
 
     session.run_watch_loop(control_rx).await
@@ -299,7 +296,7 @@ async fn run_dev(cli: Cli, registry: PluginRegistry) -> ran_core::Result<i32> {
 /// Runs the dev session inside the full-screen viewer, which owns the keyboard.
 async fn run_dev_tui(mut session: RanSession) -> ran_core::Result<i32> {
     let (control_tx, mut control_rx) = mpsc::unbounded_channel();
-    let tui = tui::Tui::start(&session.target_ids(), session.hotkeys(), control_tx)?;
+    let tui = tui::Tui::start(&session.target_ids(), control_tx)?;
 
     if !session
         .run_initial_build_until(wait_for_quit(&mut control_rx))
@@ -324,7 +321,7 @@ async fn wait_for_quit(rx: &mut mpsc::UnboundedReceiver<ControlCommand>) {
     }
 }
 
-fn spawn_keyboard_loop(tx: mpsc::UnboundedSender<ControlCommand>, hotkeys: Vec<(char, String)>) {
+fn spawn_keyboard_loop(tx: mpsc::UnboundedSender<ControlCommand>) {
     std::thread::spawn(move || {
         loop {
             match event::poll(Duration::from_millis(150)) {
@@ -357,15 +354,7 @@ fn spawn_keyboard_loop(tx: mpsc::UnboundedSender<ControlCommand>, hotkeys: Vec<(
                                 reason: "manual full rebuild".to_string(),
                             });
                         }
-                        other => {
-                            if let Some((_, target_id)) = hotkeys.iter().find(|(k, _)| *k == other)
-                            {
-                                let _ = tx.send(ControlCommand::TriggerTargets {
-                                    targets: vec![target_id.clone()],
-                                    reason: format!("manual rebuild ({target_id})"),
-                                });
-                            }
-                        }
+                        _ => {}
                     }
                 }
                 Ok(false) => {

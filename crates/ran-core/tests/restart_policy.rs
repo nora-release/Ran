@@ -1,4 +1,4 @@
-//! `restart = "never"` keeps a running server across rebuilds; hotkeys still restart it.
+//! `restart = "never"` keeps a running server across rebuilds; a manual reload still restarts it.
 #![cfg(unix)]
 
 use ran_core::{CommandPlugin, ControlCommand, PluginRegistry, RanSession, SessionOptions};
@@ -143,9 +143,9 @@ async fn never_rebuilds_on_change_but_keeps_the_running_process() {
         targets: vec!["svc".into()],
         reason: "manual rebuild (svc)".into(),
     });
-    ws.wait_until("hotkey restart", |ws| ws.pids().len() == 2)
+    ws.wait_until("manual restart", |ws| ws.pids().len() == 2)
         .await;
-    assert!(!alive(first), "the hotkey replaces the old process");
+    assert!(!alive(first), "the manual reload replaces the old process");
 
     let second = ws.pids()[1];
     stop(tx, task).await;
