@@ -574,7 +574,18 @@ fn on_mouse(mouse: MouseEvent, state: &mut State) -> bool {
         }
         _ => {}
     }
-    if state.selection.is_some() {
+    // A click or the wheel clears a held selection; moving the mouse does not (terminals
+    // report plain motion too, which would otherwise drop it as soon as the mouse moved).
+    let cleared = state.selection.is_some()
+        && matches!(
+            mouse.kind,
+            MouseEventKind::Down(_)
+                | MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight
+        );
+    if cleared {
         state.end_selection();
     }
     let active = state.active;
@@ -590,9 +601,9 @@ fn on_mouse(mouse: MouseEvent, state: &mut State) -> bool {
         }
         MouseEventKind::Down(MouseButton::Left) if in_sidebar => match tab_at(state, row) {
             Some(index) => state.select(index),
-            None => return false,
+            None => return cleared,
         },
-        _ => return false,
+        _ => return cleared,
     }
     true
 }
@@ -1411,6 +1422,12 @@ mod tests {
             mouse(MouseEventKind::Drag(MouseButton::Left), 30, 0),
             &mut state
         ));
+        assert!(!on_mouse(mouse(MouseEventKind::Moved, 40, 2), &mut state));
+        assert!(!on_mouse(
+            mouse(MouseEventKind::Up(MouseButton::Right), 40, 2),
+            &mut state
+        ));
+        assert!(state.selection.is_some());
         // Esc clears it and the view follows new output again.
         let (tx, _rx) = mpsc::unbounded_channel();
         on_key(
