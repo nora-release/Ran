@@ -142,8 +142,9 @@ In an interactive terminal, ran opens a full-screen log viewer with a sidebar of
 | `o`, `c`, `q` | reopen apps, clear, quit |
 | mouse: click a tab, wheel over the sidebar | switch tab |
 | mouse: wheel over the logs | scroll back |
+| mouse: drag over the logs | select text and copy it to the clipboard |
 
-A dot next to a tab marks new lines since you last looked at it, a red dot an error. If the first build fails, the viewer closes and its latest lines are printed to the terminal. Pass `--no-tui` (or pipe the output) to print logs inline instead. Without the viewer there are no tabs: `f` rebuilds every target, and `o`, `c`, `q` work as above. Because the viewer captures the mouse, hold `Shift` while dragging to select text (`Option` in iTerm2).
+A dot next to a tab marks new lines since you last looked at it, a red dot an error. If the first build fails, the viewer closes and its latest lines are printed to the terminal. Pass `--no-tui` (or pipe the output) to print logs inline instead. Without the viewer there are no tabs: `f` rebuilds every target, and `o`, `c`, `q` work as above. Dragging over the logs selects only log text, never the sidebar; the view holds still while you drag, and the selection is copied when you let go. After that the logs keep coming in and the selection moves along with its text, until you click, press `Esc` (or any key), scroll or switch tabs (with `pbcopy`, `wl-copy`, `xclip` or `xsel` on the local machine, or OSC 52 over SSH). To use the terminal's own selection instead, hold `Shift` while dragging (`Option` in iTerm2).
 
 ### Readiness
 
