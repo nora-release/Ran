@@ -127,6 +127,9 @@ struct Selection {
     cursor: (u16, u16),
     /// The view followed new output when the selection started, and does again after it.
     following: bool,
+    /// The button is still down. Once released, the selection stays (and the view holds)
+    /// until a click, a key, the wheel or another tab clears it.
+    dragging: bool,
 }
 
 impl Selection {
@@ -232,6 +235,7 @@ impl State {
             anchor: cell,
             cursor: cell,
             following: tab.scroll == 0,
+            dragging: true,
         });
         tab.pinned = true;
     }
@@ -534,7 +538,7 @@ fn on_mouse(mouse: MouseEvent, state: &mut State) -> bool {
         }
         MouseEventKind::Drag(MouseButton::Left) => {
             let body = state.body;
-            let Some(selection) = state.selection.as_mut() else {
+            let Some(selection) = state.selection.as_mut().filter(|s| s.dragging) else {
                 return false;
             };
             // Clamp to the log area so a drag past its edge selects up to the edge.
@@ -544,10 +548,13 @@ fn on_mouse(mouse: MouseEvent, state: &mut State) -> bool {
             return true;
         }
         MouseEventKind::Up(MouseButton::Left) => {
-            let Some(selection) = state.selection else {
+            let Some(selection) = state.selection.filter(|s| s.dragging) else {
                 return false;
             };
-            if selection.anchor != selection.cursor {
+            if selection.anchor == selection.cursor {
+                // A plain click: nothing selected, so let go and follow new output again.
+                state.end_selection();
+            } else {
                 let text = state.selected_text();
                 if !text.is_empty() {
                     let lines = text.lines().count();
@@ -559,8 +566,10 @@ fn on_mouse(mouse: MouseEvent, state: &mut State) -> bool {
                     state.notice = Some((format!("copied {what}"), Instant::now()));
                     state.clipboard = Some(text);
                 }
+                if let Some(selection) = state.selection.as_mut() {
+                    selection.dragging = false;
+                }
             }
-            state.end_selection();
             return true;
         }
         _ => {}
@@ -910,6 +919,13 @@ fn key_bar(state: &State) -> Line<'static> {
         spans.push(Span::styled(
             format!("✓ {notice}"),
             Style::new().fg(Color::Green),
+        ));
+        spans.push(Span::styled("  │  ", dim));
+    }
+    if state.selection.is_some_and(|s| !s.dragging) {
+        spans.push(Span::styled(
+            "selection held · Esc to follow",
+            Style::new().fg(Color::Yellow),
         ));
         spans.push(Span::styled("  │  ", dim));
     }
@@ -1380,7 +1396,28 @@ mod tests {
             Some("rst line\n 12:00:00  a line long enough to wrap")
         );
         assert!(state.notice.is_some());
-        // The view follows new output again.
+        // The selection stays after release and the view keeps holding still.
+        assert!(state.selection.is_some_and(|s| !s.dragging));
+        state.handle(line("even later"));
+        assert_eq!(state.tabs[1].scroll, 2);
+        assert!(
+            key_bar(&state)
+                .spans
+                .iter()
+                .any(|s| s.content.contains("selection held"))
+        );
+        // Moving the mouse with the button up changes nothing.
+        assert!(!on_mouse(
+            mouse(MouseEventKind::Drag(MouseButton::Left), 30, 0),
+            &mut state
+        ));
+        // Esc clears it and the view follows new output again.
+        let (tx, _rx) = mpsc::unbounded_channel();
+        on_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut state,
+            &tx,
+        );
         assert!(state.selection.is_none());
         assert_eq!(state.tabs[1].scroll, 0);
 
@@ -1395,6 +1432,8 @@ mod tests {
             &mut state,
         );
         assert!(state.clipboard.is_none());
+        assert!(state.selection.is_none());
+        assert_eq!(state.tabs[1].scroll, 0);
     }
 
     #[test]
