@@ -11,6 +11,7 @@ use crossterm::terminal::{
 use ran_core::{ControlCommand, LogEvent, Tone, set_log_sink};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -20,7 +21,7 @@ use std::io::{Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthChar;
 
@@ -54,6 +55,8 @@ struct Tab {
     lines: VecDeque<Arc<Record>>,
     /// Lines between the bottom of the view and the newest line; 0 follows new output.
     scroll: usize,
+    /// Holds the view still while text is being selected in it.
+    pinned: bool,
     unread: bool,
     error: bool,
 }
@@ -65,6 +68,7 @@ impl Tab {
             color,
             lines: VecDeque::new(),
             scroll: 0,
+            pinned: false,
             unread: false,
             error: false,
         }
@@ -76,8 +80,8 @@ impl Tab {
             self.error |= record.tone == Tone::Red;
         }
         self.lines.push_back(record);
-        if self.scroll > 0 {
-            // Keep a scrolled-back view still while new lines arrive.
+        if self.scroll > 0 || self.pinned {
+            // Keep a scrolled-back (or pinned) view still while new lines arrive.
             self.scroll += 1;
         }
         if self.lines.len() > MAX_LINES {
@@ -101,7 +105,50 @@ struct State {
     /// Where the sidebar and the log area were at the last draw, for mouse hits.
     sidebar: Rect,
     body: Rect,
+    /// Plain text of the log rows at the last draw, for copying a selection.
+    shown: Vec<ShownRow>,
+    selection: Option<Selection>,
+    /// Text waiting to be put on the clipboard by the UI thread.
+    clipboard: Option<String>,
+    notice: Option<(String, Instant)>,
     shutting_down: bool,
+}
+
+struct ShownRow {
+    text: String,
+    /// The row carries on the line above it (a wrapped line), so copying joins them.
+    wrapped: bool,
+}
+
+/// Text being selected with the mouse in the log area, in cells relative to it.
+#[derive(Clone, Copy)]
+struct Selection {
+    anchor: (u16, u16),
+    cursor: (u16, u16),
+    /// The view followed new output when the selection started, and does again after it.
+    following: bool,
+}
+
+impl Selection {
+    /// Start and end, (row, column), in reading order.
+    fn bounds(&self) -> ((u16, u16), (u16, u16)) {
+        if self.anchor <= self.cursor {
+            (self.anchor, self.cursor)
+        } else {
+            (self.cursor, self.anchor)
+        }
+    }
+
+    /// Columns of `row` that are selected, both ends included.
+    fn columns(&self, row: u16) -> Option<(u16, u16)> {
+        let (start, end) = self.bounds();
+        if row < start.0 || row > end.0 {
+            return None;
+        }
+        let from = if row == start.0 { start.1 } else { 0 };
+        let to = if row == end.0 { end.1 } else { u16::MAX };
+        Some((from, to))
+    }
 }
 
 impl State {
@@ -123,6 +170,10 @@ impl State {
             page: 10,
             sidebar: Rect::default(),
             body: Rect::default(),
+            shown: Vec::new(),
+            selection: None,
+            clipboard: None,
+            notice: None,
             shutting_down: false,
         }
     }
@@ -153,6 +204,7 @@ impl State {
                 self.tabs[0].push(record, active == 0);
             }
             LogEvent::Clear => {
+                self.end_selection();
                 for tab in &mut self.tabs {
                     tab.lines.clear();
                     tab.scroll = 0;
@@ -165,11 +217,67 @@ impl State {
 
     fn select(&mut self, index: usize) {
         if index < self.tabs.len() {
+            self.end_selection();
             self.active = index;
             let tab = &mut self.tabs[index];
             tab.unread = false;
             tab.error = false;
         }
+    }
+
+    fn start_selection(&mut self, cell: (u16, u16)) {
+        self.end_selection();
+        let tab = &mut self.tabs[self.active];
+        self.selection = Some(Selection {
+            anchor: cell,
+            cursor: cell,
+            following: tab.scroll == 0,
+        });
+        tab.pinned = true;
+    }
+
+    /// Drops the selection and lets the view follow new output again if it did before.
+    fn end_selection(&mut self) {
+        if let Some(selection) = self.selection.take() {
+            let tab = &mut self.tabs[self.active];
+            tab.pinned = false;
+            if selection.following {
+                tab.scroll = 0;
+            }
+        }
+    }
+
+    /// The selected text as drawn, wrapped lines joined back together.
+    fn selected_text(&self) -> String {
+        let Some(selection) = self.selection else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for (index, row) in self.shown.iter().enumerate() {
+            let Ok(index) = u16::try_from(index) else {
+                break;
+            };
+            let Some((from, to)) = selection.columns(index) else {
+                continue;
+            };
+            let mut column = 0u16;
+            let mut piece = String::new();
+            for ch in row.text.chars() {
+                let width = ch.width().unwrap_or(0) as u16;
+                if column <= to && column + width.max(1) > from {
+                    piece.push(ch);
+                }
+                column += width;
+            }
+            if !out.is_empty() && !row.wrapped {
+                out.push('\n');
+            }
+            out.push_str(&piece);
+        }
+        out.lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn color_of(&self, scope: &str) -> Option<Color> {
@@ -316,6 +424,20 @@ fn ui_loop(
     tx: &mpsc::UnboundedSender<ControlCommand>,
 ) {
     while !shared.stop.load(Ordering::Acquire) {
+        {
+            let mut state = shared.lock();
+            if let Some(text) = state.clipboard.take() {
+                copy_to_clipboard(terminal.backend_mut(), &text);
+            }
+            if state
+                .notice
+                .as_ref()
+                .is_some_and(|(_, since)| since.elapsed() >= NOTICE_FOR)
+            {
+                state.notice = None;
+                shared.dirty.store(true, Ordering::Release);
+            }
+        }
         if shared.dirty.swap(false, Ordering::AcqRel) {
             let mut state = shared.lock();
             let _ = terminal.draw(|frame| draw(frame, &mut state));
@@ -341,6 +463,7 @@ fn ui_loop(
 }
 
 fn on_key(key: KeyEvent, state: &mut State, tx: &mpsc::UnboundedSender<ControlCommand>) {
+    state.end_selection();
     let count = state.tabs.len();
     let page = state.page.max(2) as isize - 1;
     let active = state.active;
@@ -394,20 +517,66 @@ fn reload_active(state: &State, tx: &mpsc::UnboundedSender<ControlCommand>) {
 /// Lines the log moves per wheel notch.
 const WHEEL_LINES: isize = 3;
 
-/// Wheel over the logs scrolls them, wheel over the sidebar steps through the tabs, and a
-/// click on a tab selects it. Returns whether anything changed.
+/// How long a notice such as "copied" stays in the key bar.
+const NOTICE_FOR: Duration = Duration::from_secs(2);
+
+/// Wheel over the logs scrolls them, wheel over the sidebar steps through the tabs, a
+/// click on a tab selects it, and a drag over the logs selects text and copies it on
+/// release. Returns whether anything changed.
 fn on_mouse(mouse: MouseEvent, state: &mut State) -> bool {
     let (column, row) = (mouse.column, mouse.row);
     let in_sidebar = contains(state.sidebar, column, row);
+    let in_body = contains(state.body, column, row);
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) if in_body => {
+            state.start_selection((row - state.body.y, column - state.body.x));
+            return true;
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            let body = state.body;
+            let Some(selection) = state.selection.as_mut() else {
+                return false;
+            };
+            // Clamp to the log area so a drag past its edge selects up to the edge.
+            let row = row.clamp(body.y, body.bottom().saturating_sub(1)) - body.y;
+            let column = column.clamp(body.x, body.right().saturating_sub(1)) - body.x;
+            selection.cursor = (row, column);
+            return true;
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            let Some(selection) = state.selection else {
+                return false;
+            };
+            if selection.anchor != selection.cursor {
+                let text = state.selected_text();
+                if !text.is_empty() {
+                    let lines = text.lines().count();
+                    let what = if lines == 1 {
+                        format!("{} characters", text.chars().count())
+                    } else {
+                        format!("{lines} lines")
+                    };
+                    state.notice = Some((format!("copied {what}"), Instant::now()));
+                    state.clipboard = Some(text);
+                }
+            }
+            state.end_selection();
+            return true;
+        }
+        _ => {}
+    }
+    if state.selection.is_some() {
+        state.end_selection();
+    }
     let active = state.active;
     let count = state.tabs.len();
     match mouse.kind {
         MouseEventKind::ScrollUp if in_sidebar => state.select(active.saturating_sub(1)),
         MouseEventKind::ScrollDown if in_sidebar => state.select((active + 1).min(count - 1)),
-        MouseEventKind::ScrollUp if contains(state.body, column, row) => {
+        MouseEventKind::ScrollUp if in_body => {
             state.tabs[active].scroll_by(WHEEL_LINES);
         }
-        MouseEventKind::ScrollDown if contains(state.body, column, row) => {
+        MouseEventKind::ScrollDown if in_body => {
             state.tabs[active].scroll_by(-WHEEL_LINES);
         }
         MouseEventKind::Down(MouseButton::Left) if in_sidebar => match tab_at(state, row) {
@@ -485,8 +654,113 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut State) {
 
     state.body = body;
     state.page = usize::from(body.height);
-    frame.render_widget(Paragraph::new(log_rows(state, body)), body);
+    let (rows, wrapped) = log_rows(state, body);
+    state.shown = rows
+        .iter()
+        .zip(wrapped)
+        .map(|(line, wrapped)| ShownRow {
+            text: line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect(),
+            wrapped,
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(rows), body);
+    if let Some(selection) = state.selection {
+        highlight(frame.buffer_mut(), body, &state.shown, selection);
+    }
     frame.render_widget(Paragraph::new(key_bar(state)), footer);
+}
+
+/// Shows the selected cells of the log area in reverse video.
+fn highlight(buffer: &mut Buffer, body: Rect, shown: &[ShownRow], selection: Selection) {
+    let reverse = Style::new().add_modifier(Modifier::REVERSED);
+    for (index, row) in shown.iter().enumerate() {
+        let Ok(index) = u16::try_from(index) else {
+            break;
+        };
+        let Some((from, to)) = selection.columns(index) else {
+            continue;
+        };
+        let width = row
+            .text
+            .trim_end()
+            .chars()
+            .map(|ch| ch.width().unwrap_or(0))
+            .sum::<usize>();
+        // Up to the end of the text, as a terminal's own selection does.
+        let Some(last) = u16::try_from(width).unwrap_or(u16::MAX).checked_sub(1) else {
+            continue;
+        };
+        for column in from..=to.min(last).min(body.width.saturating_sub(1)) {
+            buffer[(body.x + column, body.y + index)].set_style(reverse);
+        }
+    }
+}
+
+/// Puts `text` on the clipboard: through the system's copy command when ran runs on the
+/// machine in front of the user, otherwise (or if that fails) with an OSC 52 sequence,
+/// which the terminal itself handles, also over SSH.
+fn copy_to_clipboard(out: &mut impl Write, text: &str) {
+    let remote =
+        std::env::var_os("SSH_TTY").is_some() || std::env::var_os("SSH_CONNECTION").is_some();
+    if !remote && copy_with_command(text) {
+        return;
+    }
+    let _ = write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()));
+    let _ = out.flush();
+}
+
+fn copy_with_command(text: &str) -> bool {
+    use std::process::{Command, Stdio};
+    let commands: &[&[&str]] = if cfg!(target_os = "macos") {
+        &[&["pbcopy"]]
+    } else if cfg!(windows) {
+        &[&["clip"]]
+    } else {
+        &[
+            &["wl-copy"],
+            &["xclip", "-selection", "clipboard"],
+            &["xsel", "--clipboard", "--input"],
+        ]
+    };
+    commands.iter().any(|command| {
+        let Ok(mut child) = Command::new(command[0])
+            .args(&command[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        let written = child
+            .stdin
+            .take()
+            .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+        child.wait().is_ok_and(|status| status.success()) && written
+    })
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 fn tab_name(tab: &Tab) -> &str {
@@ -632,8 +906,15 @@ fn key_bar(state: &State) -> Line<'static> {
         spans.push(Span::styled("shutting down...", dim));
         return Line::from(spans);
     }
+    if let Some((notice, _)) = &state.notice {
+        spans.push(Span::styled(
+            format!("✓ {notice}"),
+            Style::new().fg(Color::Green),
+        ));
+        spans.push(Span::styled("  │  ", dim));
+    }
     let scroll = state.tabs[state.active].scroll;
-    if scroll > 0 {
+    if scroll > 0 && state.selection.is_none() {
         spans.push(Span::styled(
             format!("↑ {scroll} newer lines below · End to follow"),
             Style::new().fg(Color::Yellow),
@@ -662,25 +943,35 @@ fn key_bar(state: &State) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The rows that fill `area`, newest at the bottom (or the newest above the scroll offset).
-fn log_rows(state: &State, area: Rect) -> Vec<Line<'static>> {
+/// The rows that fill `area`, newest at the bottom (or the newest above the scroll offset),
+/// and for each whether it carries on the row above (a wrapped line).
+fn log_rows(state: &State, area: Rect) -> (Vec<Line<'static>>, Vec<bool>) {
     let tab = &state.tabs[state.active];
     let height = usize::from(area.height);
     let width = usize::from(area.width).max(1);
     let end = tab.lines.len().saturating_sub(tab.scroll);
     let mut rows: Vec<Line<'static>> = Vec::new();
+    let mut wrapped: Vec<bool> = Vec::new();
     for record in tab.lines.range(..end).rev() {
         let spans = record_spans(state, tab, record);
-        for row in wrap(spans, width).into_iter().rev() {
+        let pieces = wrap(spans, width);
+        for (index, row) in pieces.into_iter().enumerate().rev() {
             rows.push(row);
+            wrapped.push(index > 0);
         }
         if rows.len() >= height {
             break;
         }
     }
     rows.truncate(height);
+    wrapped.truncate(height);
     rows.reverse();
-    rows
+    wrapped.reverse();
+    // A row cut off at the top has nothing above it to join.
+    if let Some(first) = wrapped.first_mut() {
+        *first = false;
+    }
+    (rows, wrapped)
 }
 
 fn record_spans(state: &State, tab: &Tab, record: &Record) -> Vec<Span<'static>> {
@@ -933,7 +1224,7 @@ mod tests {
         state.select(1);
         state.tabs[1].scroll_by(3);
         state.handle(line(10));
-        let rows = log_rows(&state, Rect::new(0, 0, 80, 2));
+        let (rows, _) = log_rows(&state, Rect::new(0, 0, 80, 2));
         let texts: Vec<String> = rows.iter().map(text_of).collect();
         assert!(texts[1].ends_with("line 6"), "{texts:?}");
     }
@@ -1031,6 +1322,88 @@ mod tests {
         // Other letters do nothing.
         press(&mut state, 'a');
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn dragging_over_the_logs_copies_the_text_and_holds_the_view() {
+        let mut state = State::new(&["api".to_string()]);
+        state.select(1);
+        let line = |text: &str| LogEvent::Line {
+            scope: Some("api".into()),
+            tone: Tone::Dim,
+            time: Some("12:00:00".into()),
+            text: text.into(),
+        };
+        state.handle(line("first line"));
+        state.handle(line("a line long enough to wrap"));
+        state.body = Rect::new(17, 0, 30, 4);
+        let (rows, wrapped) = log_rows(&state, state.body);
+        state.shown = rows
+            .iter()
+            .zip(wrapped)
+            .map(|(line, wrapped)| ShownRow {
+                text: text_of(line),
+                wrapped,
+            })
+            .collect();
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // " 12:00:00  " is 11 columns, so the text starts at column 17 + 11; the second
+        // line wraps onto rows 1 and 2.
+        assert!(on_mouse(
+            mouse(MouseEventKind::Down(MouseButton::Left), 30, 0),
+            &mut state
+        ));
+        // New output while selecting does not move the view.
+        state.handle(line("later"));
+        assert_eq!(state.tabs[1].scroll, 1);
+        // Dragging past the bottom right corner selects to the end.
+        assert!(on_mouse(
+            mouse(MouseEventKind::Drag(MouseButton::Left), 90, 9),
+            &mut state
+        ));
+        assert_eq!(
+            state.selected_text(),
+            "rst line\n 12:00:00  a line long enough to wrap"
+        );
+        assert!(on_mouse(
+            mouse(MouseEventKind::Up(MouseButton::Left), 90, 9),
+            &mut state
+        ));
+        assert_eq!(
+            state.clipboard.as_deref(),
+            Some("rst line\n 12:00:00  a line long enough to wrap")
+        );
+        assert!(state.notice.is_some());
+        // The view follows new output again.
+        assert!(state.selection.is_none());
+        assert_eq!(state.tabs[1].scroll, 0);
+
+        // A plain click copies nothing.
+        state.clipboard = None;
+        on_mouse(
+            mouse(MouseEventKind::Down(MouseButton::Left), 30, 1),
+            &mut state,
+        );
+        on_mouse(
+            mouse(MouseEventKind::Up(MouseButton::Left), 30, 1),
+            &mut state,
+        );
+        assert!(state.clipboard.is_none());
+    }
+
+    #[test]
+    fn base64_matches_the_standard_alphabet() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64("日志".as_bytes()), "5pel5b+X");
     }
 
     #[test]
